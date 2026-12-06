@@ -283,6 +283,7 @@ kbd{font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace;padding:4px 8px;bo
 .sidebar .icon{width:18px}
 .nav-count{margin-left:auto;font-size:11px;font-weight:700;background:var(--warning-bg);color:var(--warning);padding:2px 8px;border-radius:999px;font-variant-numeric:tabular-nums}
 .sidebar-bottom{margin-top:auto;padding-top:28px;display:flex;flex-direction:column;gap:2px}
+.sidebar-bottom>.mobile-logout{display:none}
 .user-strip{border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:18px 10px 0;margin-top:18px;font-size:12.5px;font-weight:600}
 .user-strip small{display:block;margin-top:4px;color:var(--muted);font-size:11px;font-weight:400}
 .mini{width:34px;height:34px;font-size:13px;background:var(--soft);color:var(--ink);box-shadow:none}
@@ -648,6 +649,7 @@ table{min-width:620px}
  .sidebar nav button.selected::before{display:none}
  .sidebar nav .icon,.sidebar-bottom .icon{width:16px}
  .sidebar-bottom{display:flex;padding-right:16px}
+ .sidebar-bottom>.mobile-logout{display:inline-flex}
  .work-area{margin:0}
  .topbar{position:static;height:52px;padding:0 20px}
  .topbar .muted{display:none}

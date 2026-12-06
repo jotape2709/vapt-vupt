@@ -89,3 +89,40 @@ jobs:
             compose-logs.txt
             e2e-real-screenshots/
             test-results/
+
+  # Ensaio autônomo de intranet sem WAN (Entrega A): prepara as imagens localmente e executa
+  # deploy/intranet/test/drill.sh em modo VV_OFFLINE_ONLY=1 (VV_PULL_POLICY=never, redes Docker
+  # internal=true sem acesso externo, confiança TLS efetiva sem ignoreHTTPSErrors, dois clientes
+  # virtuais independentes e persistência única após reinício preservando volumes).
+  intranet-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparação online das imagens (aplicação, base e cliente virtual)
+        run: |
+          tag="intranet-$(git rev-parse --short HEAD)"
+          echo "VV_DRILL_IMAGE=vapt-vupt-app:$tag" >> "$GITHUB_ENV"
+          deploy/intranet/ops/package-images.sh build "$tag"
+          docker build -f deploy/intranet/test/Dockerfile.client -t vapt-vupt-lan-client:local .
+      - name: Compatibilidade de configuração do proxy (nuvem e intranet)
+        run: |
+          docker run --rm \
+            -e VV_APP_ORIGIN=https://app.example.invalid \
+            -e VV_AUTH_ORIGIN=https://auth.example.invalid \
+            -e VV_ACME_EMAIL=ops@example.invalid \
+            -v "$PWD/deploy/cloud/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -v "$PWD/deploy/cloud/caddy/sites.caddy:/etc/caddy/sites.caddy:ro" \
+            caddy:2.11 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Ensaio autônomo em rede isolada sem WAN (TLS estrito, dois clientes virtuais e reinício)
+        run: |
+          set -o pipefail
+          mkdir -p intranet-offline-results/shots
+          VV_OFFLINE_ONLY=1 \
+          VV_DRILL_SHOTS_DIR="$PWD/intranet-offline-results/shots" \
+          bash deploy/intranet/test/drill.sh | tee intranet-offline-results/drill-report.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intranet-offline-results
+          path: intranet-offline-results/

@@ -1,0 +1,142 @@
+
+=== Fase 1 — Preparação das imagens locais (offline_only=1)
+imagens prontas localmente: app=vapt-vupt-app:intranet-c06ad02 (387 MB), postgres=postgres:17, keycloak=keycloak/keycloak:26.4, caddy=caddy:2.11, client=vapt-vupt-lan-client:local
+
+=== Fase 2 — CA interna e configuração descartável da intranet (sem WAN)
+    CA interna gerada em: /tmp/vv-intranet-drill.dJxkq3/tls
+      Certificado público (instalar nos dispositivos): /tmp/vv-intranet-drill.dJxkq3/tls/root.crt
+      Chave privada (chmod 600, guardar no cofre):     /tmp/vv-intranet-drill.dJxkq3/tls/root.key
+      SHA-256:  41:F9:B8:5F:D5:AD:E4:43:EA:78:A6:02:64:22:39:15:BD:DC:D0:14:B0:0F:34:05:80:E1:88:82:F0:20:19:04
+      Validade: até Jan  5 01:41:18 2027 GMT
+
+=== Recusas obrigatórias: modelo vazio, senha dev-only e origem localhost
+preflight recusou .env.example (21 problemas)
+preflight recusou origem localhost na intranet
+preflight e init do PostgreSQL recusaram senha dev-only
+
+=== Instalação limpa da intranet (ops/install.sh, pull_policy=never, redes internal:true)
+install.sh concluído em 110s sem puxar nenhuma imagem
+    Preflight intranet aprovado.
+    [2026-12-06T01:43:22Z] Instalação intranet concluída: https://estoque.loja-ensaio.internal/app
+
+=== Estado inicial limpo (zero empresas e zero usuários de demonstração)
+banco vapt_vupt com 0 empresas e realm vapt com 0 usuários (nenhum dado de demonstração)
+
+=== Exposição de rede e prova de isolamento WAN no servidor
+todos os 4 serviços estão exclusivamente em redes Docker internal=true (sem WAN); app -> 1.1.1.1 falhou; banco acessado só por vv_runtime
+
+=== Provisionamento explícito descartável (ops/provision.sh drill)
+    [2026-12-06T01:43:39Z] Massa descartável de ensaio provisionada: Mercado Intranet (Ensaio) (d52b055c-a6fd-4b0f-8191-e2ec3c86895a)
+    [2026-12-06T01:43:39Z] Contas criadas: gestor.ensaio (proprietário) e operador.ensaio (operador). Credenciais em: /tmp/vv-intranet-drill.dJxkq3/drill-creds.env (chmod 600)
+
+=== Controle negativo TLS: cliente na LAN SEM a CA instalada deve ser recusado
+      ✓ WAN indisponível no cliente (sem rota default; 1.1.1.1 inalcançável)
+      ✓ DNS local na LAN: estoque.loja-ensaio.internal -> 172.19.0.2 | login.loja-ensaio.internal -> 172.19.0.2
+      ✓ isolamento LAN: serviços internos (postgres/keycloak) invisíveis para o cliente
+      ✓ curl sem CA recusou o certificado TLS (comportamento esperado)
+      ✓  1 [desktop] › tests/e2e-real/intranet-lan.spec.ts:59:2 › intranet sem WAN (clientes independentes e TLS confiável) › untrusted-tls: navegador sem a CA interna recusa o certificado (536ms)
+      1 passed (2.1s)
+
+=== Dois clientes independentes na LAN sem WAN (client-a desktop + client-b móvel, TLS estrito)
+client-a (desktop 1440px, contêiner independente):
+      === Cliente virtual [client-a] (hostname=62f773f079b3, ip=172.19.0.3/16) ===
+        ✓ WAN indisponível no cliente (sem rota default; 1.1.1.1 inalcançável)
+        ✓ DNS local na LAN: estoque.loja-ensaio.internal -> 172.19.0.2 | login.loja-ensaio.internal -> 172.19.0.2
+        ✓ isolamento LAN: serviços internos (postgres/keycloak) invisíveis para o cliente
+        ✓ CA interna instalada no SO (update-ca-certificates) e no Chromium (NSS DB)
+        ✓ curl estrito (trust store do SO, sem -k): /ready=200, OIDC discovery=200, /admin/=404
+        ✓  2 [desktop] › tests/e2e-real/intranet-lan.spec.ts:75:2 › intranet sem WAN (clientes independentes e TLS confiável) › client-a: login HTTPS, cadastro, entrada, replay eventId, reconciliação, conflito com client-b e logout (18.8s)
+        1 passed (20.9s)
+client-b (móvel 390px, contêiner independente):
+      === Cliente virtual [client-b] (hostname=4a9d3967fca2, ip=172.19.0.4/16) ===
+        ✓ WAN indisponível no cliente (sem rota default; 1.1.1.1 inalcançável)
+        ✓ DNS local na LAN: estoque.loja-ensaio.internal -> 172.19.0.2 | login.loja-ensaio.internal -> 172.19.0.2
+        ✓ isolamento LAN: serviços internos (postgres/keycloak) invisíveis para o cliente
+        ✓ CA interna instalada no SO (update-ca-certificates) e no Chromium (NSS DB)
+        ✓ curl estrito (trust store do SO, sem -k): /ready=200, OIDC discovery=200, /admin/=404
+        ✓  3 [desktop] › tests/e2e-real/intranet-lan.spec.ts:221:2 › intranet sem WAN (clientes independentes e TLS confiável) › client-b: segundo cliente na LAN (viewport móvel) consulta saldo/histórico, confere RBAC e gera conflito (15.9s)
+        1 passed (18.2s)
+
+=== Reinício completo preservando volumes (100% sem WAN, pull_policy=never)
+serviços reiniciados e saudáveis em 46s mantendo pgdata e caddy_data
+
+=== Cliente limpo pós-reinício na LAN sem WAN (conferência de saldo, histórico e unicidade)
+    === Cliente virtual [after-restart] (hostname=f592e8054d05, ip=172.19.0.3/16) ===
+      ✓ WAN indisponível no cliente (sem rota default; 1.1.1.1 inalcançável)
+      ✓ DNS local na LAN: estoque.loja-ensaio.internal -> 172.19.0.2 | login.loja-ensaio.internal -> 172.19.0.2
+      ✓ isolamento LAN: serviços internos (postgres/keycloak) invisíveis para o cliente
+      ✓ CA interna instalada no SO (update-ca-certificates) e no Chromium (NSS DB)
+      ✓ curl estrito (trust store do SO, sem -k): /ready=200, OIDC discovery=200, /admin/=404
+      ✓  4 [desktop] › tests/e2e-real/intranet-lan.spec.ts:296:2 › intranet sem WAN (clientes independentes e TLS confiável) › after-restart: sessão limpa após reiniciar todos os serviços mantém produto, saldo e histórico únicos (6.9s)
+      1 passed (8.5s)
+
+=== Logs sem segredos, senhas ou códigos OIDC
+842 linhas de log dos 4 serviços: zero segredos, senhas ou códigos OIDC
+capturas salvas em: /home/antigravity/jotape2709/vapt-vupt/docs/review/intranet-a
+
+=== ENSAIO INTRANET CONCLUÍDO em 230s (clientes virtuais; validação física em aparelhos reais segue pendente)
+
+[0s] Fase 1 — Preparação das imagens locais (offline_only=1)
+    imagens prontas localmente: app=vapt-vupt-app:intranet-c06ad02 (387 MB), postgres=postgres:17, keycloak=keycloak/keycloak:26.4, caddy=caddy:2.11, client=vapt-vupt-lan-client:local
+[0s] Fase 2 — CA interna e configuração descartável da intranet (sem WAN)
+    CA interna gerada em: /tmp/vv-intranet-drill.dJxkq3/tls
+      Certificado público (instalar nos dispositivos): /tmp/vv-intranet-drill.dJxkq3/tls/root.crt
+      Chave privada (chmod 600, guardar no cofre):     /tmp/vv-intranet-drill.dJxkq3/tls/root.key
+      SHA-256:  41:F9:B8:5F:D5:AD:E4:43:EA:78:A6:02:64:22:39:15:BD:DC:D0:14:B0:0F:34:05:80:E1:88:82:F0:20:19:04
+      Validade: até Jan  5 01:41:18 2027 GMT
+[1s] Recusas obrigatórias: modelo vazio, senha dev-only e origem localhost
+    preflight recusou .env.example (21 problemas)
+    preflight recusou origem localhost na intranet
+    preflight e init do PostgreSQL recusaram senha dev-only
+[14s] Instalação limpa da intranet (ops/install.sh, pull_policy=never, redes internal:true)
+    install.sh concluído em 110s sem puxar nenhuma imagem
+    Preflight intranet aprovado.
+    [2026-12-06T01:43:22Z] Instalação intranet concluída: https://estoque.loja-ensaio.internal/app
+[124s] Estado inicial limpo (zero empresas e zero usuários de demonstração)
+    banco vapt_vupt com 0 empresas e realm vapt com 0 usuários (nenhum dado de demonstração)
+[124s] Exposição de rede e prova de isolamento WAN no servidor
+    todos os 4 serviços estão exclusivamente em redes Docker internal=true (sem WAN); app -> 1.1.1.1 falhou; banco acessado só por vv_runtime
+[126s] Provisionamento explícito descartável (ops/provision.sh drill)
+    [2026-12-06T01:43:39Z] Massa descartável de ensaio provisionada: Mercado Intranet (Ensaio) (d52b055c-a6fd-4b0f-8191-e2ec3c86895a)
+    [2026-12-06T01:43:39Z] Contas criadas: gestor.ensaio (proprietário) e operador.ensaio (operador). Credenciais em: /tmp/vv-intranet-drill.dJxkq3/drill-creds.env (chmod 600)
+[141s] Controle negativo TLS: cliente na LAN SEM a CA instalada deve ser recusado
+      ✓ WAN indisponível no cliente (sem rota default; 1.1.1.1 inalcançável)
+      ✓ DNS local na LAN: estoque.loja-ensaio.internal -> 172.19.0.2 | login.loja-ensaio.internal -> 172.19.0.2
+      ✓ isolamento LAN: serviços internos (postgres/keycloak) invisíveis para o cliente
+      ✓ curl sem CA recusou o certificado TLS (comportamento esperado)
+      ✓  1 [desktop] › tests/e2e-real/intranet-lan.spec.ts:59:2 › intranet sem WAN (clientes independentes e TLS confiável) › untrusted-tls: navegador sem a CA interna recusa o certificado (536ms)
+      1 passed (2.1s)
+[146s] Dois clientes independentes na LAN sem WAN (client-a desktop + client-b móvel, TLS estrito)
+    client-a (desktop 1440px, contêiner independente):
+      === Cliente virtual [client-a] (hostname=62f773f079b3, ip=172.19.0.3/16) ===
+        ✓ WAN indisponível no cliente (sem rota default; 1.1.1.1 inalcançável)
+        ✓ DNS local na LAN: estoque.loja-ensaio.internal -> 172.19.0.2 | login.loja-ensaio.internal -> 172.19.0.2
+        ✓ isolamento LAN: serviços internos (postgres/keycloak) invisíveis para o cliente
+        ✓ CA interna instalada no SO (update-ca-certificates) e no Chromium (NSS DB)
+        ✓ curl estrito (trust store do SO, sem -k): /ready=200, OIDC discovery=200, /admin/=404
+        ✓  2 [desktop] › tests/e2e-real/intranet-lan.spec.ts:75:2 › intranet sem WAN (clientes independentes e TLS confiável) › client-a: login HTTPS, cadastro, entrada, replay eventId, reconciliação, conflito com client-b e logout (18.8s)
+        1 passed (20.9s)
+    client-b (móvel 390px, contêiner independente):
+      === Cliente virtual [client-b] (hostname=4a9d3967fca2, ip=172.19.0.4/16) ===
+        ✓ WAN indisponível no cliente (sem rota default; 1.1.1.1 inalcançável)
+        ✓ DNS local na LAN: estoque.loja-ensaio.internal -> 172.19.0.2 | login.loja-ensaio.internal -> 172.19.0.2
+        ✓ isolamento LAN: serviços internos (postgres/keycloak) invisíveis para o cliente
+        ✓ CA interna instalada no SO (update-ca-certificates) e no Chromium (NSS DB)
+        ✓ curl estrito (trust store do SO, sem -k): /ready=200, OIDC discovery=200, /admin/=404
+        ✓  3 [desktop] › tests/e2e-real/intranet-lan.spec.ts:221:2 › intranet sem WAN (clientes independentes e TLS confiável) › client-b: segundo cliente na LAN (viewport móvel) consulta saldo/histórico, confere RBAC e gera conflito (15.9s)
+        1 passed (18.2s)
+[171s] Reinício completo preservando volumes (100% sem WAN, pull_policy=never)
+    serviços reiniciados e saudáveis em 46s mantendo pgdata e caddy_data
+[217s] Cliente limpo pós-reinício na LAN sem WAN (conferência de saldo, histórico e unicidade)
+    === Cliente virtual [after-restart] (hostname=f592e8054d05, ip=172.19.0.3/16) ===
+      ✓ WAN indisponível no cliente (sem rota default; 1.1.1.1 inalcançável)
+      ✓ DNS local na LAN: estoque.loja-ensaio.internal -> 172.19.0.2 | login.loja-ensaio.internal -> 172.19.0.2
+      ✓ isolamento LAN: serviços internos (postgres/keycloak) invisíveis para o cliente
+      ✓ CA interna instalada no SO (update-ca-certificates) e no Chromium (NSS DB)
+      ✓ curl estrito (trust store do SO, sem -k): /ready=200, OIDC discovery=200, /admin/=404
+      ✓  4 [desktop] › tests/e2e-real/intranet-lan.spec.ts:296:2 › intranet sem WAN (clientes independentes e TLS confiável) › after-restart: sessão limpa após reiniciar todos os serviços mantém produto, saldo e histórico únicos (6.9s)
+      1 passed (8.5s)
+[230s] Logs sem segredos, senhas ou códigos OIDC
+    842 linhas de log dos 4 serviços: zero segredos, senhas ou códigos OIDC
+    capturas salvas em: /home/antigravity/jotape2709/vapt-vupt/docs/review/intranet-a
+[230s] ENSAIO INTRANET CONCLUÍDO em 230s (clientes virtuais; validação física em aparelhos reais segue pendente)

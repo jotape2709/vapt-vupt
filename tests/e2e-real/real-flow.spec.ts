@@ -1,14 +1,18 @@
-import { test, expect, type Browser, type Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool } from 'pg';
+import { api, assertNoTokensInStorage, signIn } from './helpers';
 
 /*
  * Fluxo real com Keycloak, API e PostgreSQL do ambiente local (docs/LOCAL-DEV.md), semeado por
  * `npm run seed:local`: Mercado Aurora (ana proprietária, bruno operador, davi consulta) e
  * Adega Vértice (carla proprietária, ana consulta); eva sem acesso. Nada aqui é simulado no
  * servidor: o único artifício é page.route para perder uma resposta ou atrasá-la.
+ *
+ * Parametrização: E2E_BASE_URL e E2E_AUTH_ORIGIN (padrão http://localhost:8080) preservam o modo
+ * de desenvolvimento em localhost e permitem apontar o mesmo fluxo para outro host/HTTPS.
  */
 const enabled = !!process.env.E2E_BASE_URL;
 test.skip(!enabled, 'E2E_BASE_URL ausente: fluxo real NÃO executado.');
@@ -19,28 +23,6 @@ const product = { name: `Café especial ${run}`, sku: `E2E-${run}` };
 const stateFile = process.env.E2E_STATE_FILE ?? join(tmpdir(), 'vv-e2e-real-state.json');
 const shots = process.env.E2E_SCREENSHOTS_DIR;
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, name + '.png') }); };
-
-async function signIn(browser: Browser, user: string) {
- const context = await browser.newContext();
- const page = await context.newPage();
- await page.goto('/app');
- await page.getByRole('button', { name: 'Entrar com a conta da empresa' }).click();
- await page.waitForURL(/localhost:8080\/realms\/vapt/);
- await page.locator('#username').fill(user);
- await page.locator('#password').fill(`dev-${user}-local`);
- await page.locator('#kc-login').click();
- await page.waitForURL(/\/app/);
- return { context, page };
-}
-
-/** Chamada à API a partir da página autenticada (cookie HttpOnly + token CSRF da sessão). */
-async function api(page: Page, method: string, path: string, body?: unknown) {
- return page.evaluate(async ({ method, path, body }) => {
-  const session = await (await fetch('/api/session')).json();
-  const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrfToken ?? '' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  return { status: r.status, body: await r.json().catch(() => null) };
- }, { method, path, body });
-}
 
 const ids: { aurora?: string; vertice?: string; auroraUnit?: string; verticeUnit?: string; productId?: string } = {};
 let ana: Page, bruno: Page;
@@ -58,8 +40,7 @@ test('1. login pelo Keycloak e apenas empresas autorizadas', async ({ browser })
  ids.vertice = me.organizations.find((o: { displayName: string }) => o.displayName.startsWith('Adega'))?.id;
  ids.auroraUnit = (await api(ana, 'GET', `/api/orgs/${ids.aurora}/context`)).body.unit.id;
  // Nenhum token de autenticação no armazenamento do navegador.
- const stored = await ana.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + document.cookie);
- expect(stored).not.toMatch(/eyJ|vv_session|token/i);
+ await assertNoTokensInStorage(ana);
  await shot(ana, '01-ana-overview');
 });
 
@@ -235,14 +216,7 @@ test('10. outra empresa com identidade própria; conta sem empresa não acessa n
 });
 
 test('10b. celular: operador consulta e abre o registro em 390 px sem rolagem horizontal', async ({ browser }) => {
- const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
- const page = await context.newPage();
- await page.goto('/app');
- await page.getByRole('button', { name: 'Entrar com a conta da empresa' }).click();
- await page.locator('#username').fill('bruno');
- await page.locator('#password').fill('dev-bruno-local');
- await page.locator('#kc-login').click();
- await page.waitForURL(/\/app/);
+ const { context, page } = await signIn(browser, 'bruno', undefined, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
  await expect(page.locator('.topbar')).toContainText('Mercado Aurora');
  const overflow = () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
  expect(await overflow()).toBe(false);

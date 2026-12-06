@@ -1,0 +1,22 @@
+# Intranet (LAN sem dependência da internet): TLS emitido pela CA interna da loja.
+# A raiz pública (/etc/caddy/tls/root.crt) é instalada nos equipamentos confiáveis da loja;
+# a chave privada (/etc/caddy/tls/root.key) fica protegida no servidor (chmod 600) e com cópia
+# no cofre da instalação. Não usa ACME nem acessa a internet.
+#
+# Para certificados pré-emitidos (ex.: domínio próprio via DNS-01 para celulares pessoais),
+# aponte VV_CADDYFILE=./caddy/Caddyfile.certfiles e VV_TLS_MODE=certfiles no .env.
+{
+	local_certs
+	skip_install_trust
+	pki {
+		ca local {
+			name "Vapt-Vupt Loja CA"
+			root {
+				cert /etc/caddy/tls/root.crt
+				key /etc/caddy/tls/root.key
+			}
+		}
+	}
+}
+
+import /etc/caddy/sites.caddy

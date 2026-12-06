@@ -1,6 +1,6 @@
 # ADR 0001 — Modalidade padrão: Vapt-Vupt hospedado em nuvem e administrado pelo fornecedor
 
-- **Estado:** proposta, aguardando aprovação de João. Nada foi contratado nem publicado.
+- **Estado:** preservada no histórico como modalidade opcional (nada foi contratado nem publicado). Para o primeiro piloto, a prioridade passou à operação em intranet ([ADR 0002](0002-piloto-em-intranet.md)).
 - **Data:** 2026-11-09
 - **Ciclo:** 02 (PR #11), preparação de hospedagem
 

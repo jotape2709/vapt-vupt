@@ -15,11 +15,12 @@ Esta versão não está liberada para produção nem certificada conforme LGPD.
 - Logs não incluem Authorization/cookie. Auditoria de alterações no banco ainda não é armazenamento imutável externo. Mensagens internas de erro ficam no servidor; acesso aos logs deve ser restrito.
 - Não tratar demo como ambiente para dados pessoais, senhas ou documentos reais. Não prometer exclusão, retenção ou conformidade ainda não implementadas.
 
-## Instalação local futura
+## Instalação em intranet e operação (atualizado na entrega A)
 
-TLS no proxy e no provedor de identidade, DNS interno, cadeia confiável nos dispositivos, processo de emissão/renovação e alerta de expiração. HTTPS é necessário em contextos seguros de navegador fora de localhost. Recursos do build local não dependem de CDN; autenticação externa pode depender da internet até prover IdP local.
-
-Antes de produção: imagem Docker fixada por digest, banco com volume protegido, segredos externos, migrações controladas, health/readiness separados, backup criptografado, retenção documentada e ensaio de restauração em ambiente isolado. Definir RPO/RTO com o operador. Atualizar com backup, staging, compatibilidade de schema e rollback ensaiado. Não há scripts prontos de backup, recuperação ou TLS. O `compose.yaml` do ciclo 02 é só de desenvolvimento: HTTP, senhas de exemplo, Keycloak `start-dev` e imagem sem digest.
+- **Intranet (`deploy/intranet/`, [ADR 0002](adr/0002-piloto-em-intranet.md), [guia de operação](intranet/OPERACAO.md)):** perfil prioritário do piloto com Caddy TLS offline (CA interna via `ops/init-ca.sh` ou certificados pré-emitidos via `Caddyfile.certfiles`), empacotamento/carga offline de imagens (`ops/package-images.sh`), validação (`ops/preflight.sh`), instalação idempotente (`ops/install.sh`), verificação HTTPS/OIDC estrita (`ops/verify.sh`), provisionamento explícito sem usuários de exemplo (`ops/provision.sh`) e ensaio autônomo sem WAN (`deploy/intranet/test/drill.sh`). O PostgreSQL e a API não publicam portas; o console do Keycloak fica preso a `127.0.0.1` e retorna HTTP 404 pela LAN.
+- **Nuvem (`deploy/cloud/`, [ADR 0001](adr/0001-hospedagem-em-nuvem.md), [guia de operação](cloud/OPERACAO.md)):** já existem scripts ensaiados em ambiente isolado para TLS via Caddy, backup cifrado com `age` e snapshot por banco (`ops/backup.sh`), restauração com conferência de invariantes (`ops/restore.sh`) e atualização com verificação pública e reversão (`ops/update.sh`).
+- **Desenvolvimento (`compose.yaml` da raiz):** continua **somente para desenvolvimento** (HTTP em `localhost`, senhas de exemplo, Keycloak `start-dev`, imagem sem versão fixa).
+- **Ainda pendente antes de operação comercial com dados reais:** política de backup local + envio externo resiliente à queda de WAN e ensaio de restauração na intranet (entrega C), retomada durável de operação incerta após fechar a aba (entrega B), homologação física nos dispositivos da loja (entrega D), fixação de imagens por digest verificado, alertas de expiração de certificado e definição formal de RPO/RTO com o responsável da loja. O aceite do piloto de estoque não abrange vendas/PDV, pagamentos ou emissão fiscal.
 
 ## LGPD e revisão
 

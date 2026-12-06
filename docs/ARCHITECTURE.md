@@ -31,13 +31,14 @@ Mesmo evento e conteúdo: retorna resultado persistido, sem duplicação. Mesmo 
 
 Ciclo 02: o saldo saiu de `products.quantity` (congelado por gatilho, mantido só por compatibilidade) para `stock_levels` por unidade. Servidor define horário, autor (`actor_name`), saldo antes/depois e nova versão. O cliente gera o `eventId` uma vez por formulário e o reutiliza em qualquer reenvio; idempotência por advisory lock `(org, eventId)`. Em timeout ou queda de conexão o resultado é **desconhecido**: a interface trava os campos e oferece “Verificar registro”, que consulta `GET /movements/:eventId` (404 = não registrado, pode reenviar com o mesmo id). Conflito de versão (409 `version_conflict`) e saldo insuficiente (409 `insufficient_balance`) devolvem o saldo atual; a interface atualiza a prévia, gera novo id e pede revisão.
 
-## ADR 005 — Offline e intranet (fase D bloqueada)
+## ADR 005 — Intranet local vs. escrita offline no dispositivo (revisado na entrega A)
 
-Nenhum Service Worker, cache offline, manifesto instalável ou fila IndexedDB é anunciado nesta entrega. Instalar cache antes de resolver autenticação, expiração, logout, política de dados locais e conflitos pode expor dados.
+Separamos dois requisitos distintos:
 
-Desenho previsto: shell versionado servido pelo servidor local; IndexedDB particionada por organização/usuário/dispositivo; fila com UUID, versão esperada, estados draft/pending/confirmed/conflict/rejected; só resposta persistida da API confirma evento; logout remove dados sensíveis; políticas de operação offline por função; confirmação humana de conflitos. Desconexão da internet não significa desconexão da intranet. navigator.onLine não prova sincronização.
+1. **Autonomia da loja sem internet (intranet, [ADR 0002](adr/0002-piloto-em-intranet.md)):** entregue em `deploy/intranet/` na entrega A. O servidor local da loja executa Caddy com HTTPS confiável, API + interface estática, Keycloak em modo produção e PostgreSQL em volume persistente. Os terminais operam pelo navegador na LAN mesmo com a internet desligada; toda gravação continua entrando pela API autenticada.
+2. **Escrita offline desconectada do servidor da loja (PWA/IndexedDB):** permanece fora do piloto atual. Nenhum Service Worker, cache offline, manifesto instalável obrigatório ou fila IndexedDB é anunciado nesta entrega. Instalar cache antes de resolver retomada durável de operação incerta (entrega B), gestão de membros, perda de dispositivo e resolução de conflitos offline pode expor ou duplicar dados.
 
-Pré-requisitos restantes (integração OIDC/UI e persistência foram entregues no ciclo 02): gestão de membros na interface, tratamento de perda de dispositivo e evidência de testes de desconexão/reconexão. O ciclo 02 trouxe um `compose.yaml` **de desenvolvimento** (PostgreSQL + Keycloak); instalação local de produção continua na fase D. Não confundir esse Compose ou `npm run dev` com implantação pronta.
+Desconexão da internet não significa desconexão da intranet; `navigator.onLine` não prova acesso ao servidor da loja. O `compose.yaml` da raiz continua sendo apenas ambiente de desenvolvimento (`localhost`, HTTP, `start-dev`).
 
 ## ADR 006 — BFF com sessão de servidor (ciclo 02)
 

@@ -2,7 +2,9 @@
 
 > **Situação:** os arquivos em `deploy/cloud/` foram **ensaiados em ambiente isolado** (seção [Resultados](#resultados-do-ensaio-isolado)). **Não há instalação de produção.** Nenhum domínio, VPS, armazenamento ou monitor foi contratado.
 >
-> Contexto e decisão: [ADR 0001](../adr/0001-hospedagem-em-nuvem.md). Custos: [CUSTOS.md](CUSTOS.md). Responsabilidades: [RESPONSABILIDADES.md](RESPONSABILIDADES.md). O ambiente de desenvolvimento continua em [LOCAL-DEV.md](../LOCAL-DEV.md) e não muda.
+> **Prioridade atual do piloto:** para o primeiro piloto em loja, a prioridade passou à operação em intranet sem dependência da internet ([ADR 0002](../adr/0002-piloto-em-intranet.md) · [docs/intranet/OPERACAO.md](../intranet/OPERACAO.md)), que reutiliza a imagem, as rotas de proxy, os papéis do PostgreSQL e o realm definidos aqui.
+>
+> Contexto histórico da nuvem: [ADR 0001](../adr/0001-hospedagem-em-nuvem.md). Custos: [CUSTOS.md](CUSTOS.md). Responsabilidades: [RESPONSABILIDADES.md](RESPONSABILIDADES.md). O ambiente de desenvolvimento continua em [LOCAL-DEV.md](../LOCAL-DEV.md) e não muda.
 
 ## Arquitetura padrão (uma VPS)
 
