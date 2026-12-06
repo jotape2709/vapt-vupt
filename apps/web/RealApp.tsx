@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { Icon, Mark } from './components';
 import { ApiGateway } from './data/apiGateway';
 import { ApiClient, RequestError, isAbort } from './data/http';
+import type { PendingScope } from './data/pendingMovement';
 import type { Copy } from './pages';
 import { navigate } from './router';
 import { visualOf } from './theme';
@@ -100,6 +101,16 @@ export function RealApp() {
   return () => g.dispose();
  }, [api, context]);
 
+ const pendingIssuer = phase.name === 'ready' ? phase.session.user.issuer : '';
+ const pendingSubject = phase.name === 'ready' ? phase.session.user.subject : '';
+ const pendingOrgId = context?.orgId ?? '';
+ const pendingUnitId = context?.data.unit.id ?? '';
+ const pendingScope = useMemo<PendingScope | undefined>(() => (
+  pendingIssuer && pendingSubject && pendingOrgId && pendingUnitId
+   ? { origin: location.origin, issuer: pendingIssuer, subject: pendingSubject, organizationId: pendingOrgId, unitId: pendingUnitId }
+   : undefined
+ ), [pendingIssuer, pendingSubject, pendingOrgId, pendingUnitId]);
+
  const switchOrg = (id: string) => {
   if (id === activeRef.current) return;
   activeRef.current = id;
@@ -171,7 +182,7 @@ export function RealApp() {
  };
  const effective = visualOf(ctx.settings, preferences);
 
- return <Workspace key={context.orgId}
+ return <Workspace key={`${pendingIssuer}|${pendingSubject}|${context.orgId}|${ctx.unit.id}`}
   gateway={gateway} envelope={ctx.settings}
   onEnvelope={env => setContext(c => c && c.orgId === env.organizationId ? { ...c, data: { ...c.data, settings: env, organization: { ...c.data.organization, displayName: env.settings.identity.displayName } } } : c)}
   unitName={unit} segmentLabel={segmentLabels[ctx.settings.settings.identity.segment]}
@@ -179,6 +190,7 @@ export function RealApp() {
   toggleMode={() => void savePreferences({ ...preferences, mode: effective.mode === 'light' ? 'dark' : 'light' })}
   notice={notice} setNotice={setNotice} planned={planned} copy={copy}
   reloadSettings={() => setContextAttempt(n => n + 1)}
+  pendingScope={pendingScope}
   onBrand={() => navigate('/')}
   pill="OPERAÇÃO REAL"
   footer={['Vapt-Vupt · piloto', 'Sessão no servidor; termina sozinha após inatividade.']}

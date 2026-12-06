@@ -27,8 +27,8 @@ test('reinício preserva produto, saldo e histórico', async ({ page }) => {
  await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(state.sku);
  await expect(page.getByRole('row').filter({ hasText: state.sku })).toContainText(`${state.balance} un`);
  await page.getByRole('row').filter({ hasText: state.sku }).getByRole('button', { name: `Ver histórico de ${state.name}` }).click();
- // Entrada de 12, saída de 2 (repetida sem duplicar), entrada de 5 reconciliada, saídas de 1 e 4.
- await expect(page.locator('.movement-list li')).toHaveCount(5);
- await expect(page.getByRole('status').filter({ hasText: 'Mostrando 5 de 5 registros' })).toBeVisible();
+ const expectedMovements: number = state.expectedMovements ?? 5;
+ await expect(page.locator('.movement-list li')).toHaveCount(expectedMovements);
+ await expect(page.getByRole('status').filter({ hasText: `Mostrando ${expectedMovements} de ${expectedMovements} registros` })).toBeVisible();
  if (process.env.E2E_SCREENSHOTS_DIR) await page.screenshot({ path: join(process.env.E2E_SCREENSHOTS_DIR, '12-after-restart-history.png') });
 });

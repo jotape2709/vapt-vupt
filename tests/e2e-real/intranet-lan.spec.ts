@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { api, assertNoTokensInStorage, signIn } from './helpers';
+import { api, assertNoTokensInStorage, signIn, signInOnPage } from './helpers';
 
 /*
  * Ensaio de intranet autônoma (Entrega A) com dois clientes virtuais em contêineres/redes
@@ -76,13 +76,16 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
   test.skip(role !== 'client-a');
   const ownerUser = process.env.E2E_OWNER_USER!;
   const ownerPassword = process.env.E2E_OWNER_PASSWORD!;
+  const operatorUser = process.env.E2E_OPERATOR_USER!;
+  const operatorPassword = process.env.E2E_OPERATOR_PASSWORD!;
   const run = process.env.E2E_RUN_ID || Date.now().toString(36).toUpperCase();
   const product = { name: `Café Intranet ${run}`, sku: `LAN-${run}` };
 
-  const { context, page, first } = await signIn(browser, ownerUser, ownerPassword, {
+  const { context, page: initialPage, first } = await signIn(browser, ownerUser, ownerPassword, {
    viewport: { width: 1440, height: 1000 },
    locale: 'pt-BR'
   });
+  let page = initialPage;
 
   try {
    // 1. Confiança TLS efetiva (sem ignoreHTTPSErrors), HSTS e cookie __Host-
@@ -197,11 +200,126 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
    await expect(page.getByRole('status').filter({ hasText: 'Saída confirmada pelo servidor' })).toContainText('Saldo 14 → 10 un.');
    await expect(row).toContainText('10 un');
 
+   // 5b. Entrega B: entrada gravada com resposta perdida, fecha a aba e reabre -> comprovante sem duplicar (+3 un -> 13 un)
+   let closeTabPayload: Record<string, unknown> | null = null;
+   await page.route('**/units/*/movements', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    closeTabPayload = JSON.parse(route.request().postData() ?? '{}');
+    await route.fetch();
+    await route.abort('connectionreset');
+   }, { times: 1 });
+
+   await row.getByRole('button', { name: `Registrar entrada de ${product.name}` }).click();
+   const closeTabMove = page.getByRole('dialog', { name: 'Registrar movimentação' });
+   await closeTabMove.getByLabel(/^Quantidade/).fill('3');
+   await closeTabMove.getByLabel('Motivo', { exact: true }).fill('Entrada intranet com aba fechada');
+   await closeTabMove.getByRole('button', { name: 'Registrar entrada', exact: true }).click();
+   await expect(closeTabMove.getByText('Não sabemos se a operação foi registrada.')).toBeVisible();
+   expect(closeTabPayload).not.toBeNull();
+   const closeTabEventId = String(closeTabPayload!.eventId);
+   await expect(closeTabMove.locator('code')).toHaveText(closeTabEventId);
+   await assertNoTokensInStorage(page);
+
+   await page.close();
+   page = await context.newPage();
+   await page.goto('/app');
+   const recovery = page.getByRole('region', { name: 'Conferir movimentação' });
+   await expect(recovery).toBeVisible();
+   await expect(recovery.getByText('Comprovante de movimentação')).toBeVisible();
+   await expect(recovery).toContainText('Esta movimentação já foi gravada no servidor. O saldo não foi alterado de novo.');
+   await expect(recovery).toContainText('Saldo 10 → 13 un');
+   await expect(recovery).toContainText('Gestor Ensaio');
+   await expect(recovery.locator('code')).toHaveText(closeTabEventId);
+   await shot(page, 'intranet-05-reopen-comprovante');
+   await recovery.getByRole('button', { name: 'Fechar comprovante' }).click();
+   await expect(recovery).toHaveCount(0);
+
+   // 5c. Entrega B: 404 pendente de conferência, isolamento em computador compartilhado e reenvio idempotente (+4 un -> 17 un)
+   await page.getByRole('button', { name: /^Estoque/ }).click();
+   await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(product.sku);
+   const rowAfterReopen = page.getByRole('row').filter({ hasText: product.sku });
+   await expect(rowAfterReopen).toContainText('13 un');
+
+   let pendingPayload: Record<string, unknown> | null = null;
+   await page.route('**/units/*/movements', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    pendingPayload = JSON.parse(route.request().postData() ?? '{}');
+    await route.abort('failed');
+   }, { times: 1 });
+
+   await rowAfterReopen.getByRole('button', { name: `Registrar entrada de ${product.name}` }).click();
+   const pendingMove = page.getByRole('dialog', { name: 'Registrar movimentação' });
+   await pendingMove.getByLabel(/^Quantidade/).fill('4');
+   await pendingMove.getByLabel('Motivo', { exact: true }).fill('Reenvio intranet sem duplicar');
+   await pendingMove.getByRole('button', { name: 'Registrar entrada', exact: true }).click();
+   await expect(pendingMove.getByText('Não sabemos se a operação foi registrada.')).toBeVisible();
+   expect(pendingPayload).not.toBeNull();
+   const pendingEventId = String(pendingPayload!.eventId);
+   await expect(pendingMove.locator('code')).toHaveText(pendingEventId);
+
+   // Recarrega a página: servidor devolve 404 e mantém como pendente de conferência
+   await page.reload();
+   await expect(recovery).toBeVisible();
+   await expect(recovery).toContainText('Pendente de conferência: esta movimentação ainda não aparece no servidor.');
+   await expect(recovery.locator('code')).toHaveText(pendingEventId);
+   await shot(page, 'intranet-06-pending-404');
+
+   // Aguarda client-b encerrar, faz logout e entra com outra conta no MESMO navegador (computador compartilhado)
+   await waitForFile(join(syncDir, 'client-b-done.flag'));
+   await page.getByRole('button', { name: 'Sair', exact: true }).click();
+   await page.waitForURL(/\/app\?signed_out=1/);
+   await signInOnPage(page, operatorUser, operatorPassword);
+   await expect(page.locator('.topbar')).toContainText(org.displayName);
+   await expect(page.getByRole('region', { name: 'Conferir movimentação' })).toHaveCount(0);
+   await assertNoTokensInStorage(page);
+   await page.getByRole('button', { name: 'Sair', exact: true }).click();
+   await page.waitForURL(/\/app\?signed_out=1/);
+
+   // Gestor entra novamente no mesmo navegador: pendência reaparece com o mesmo eventId e conteúdo original
+   await signInOnPage(page, ownerUser, ownerPassword);
+   await expect(page.locator('.topbar')).toContainText(org.displayName);
+   await expect(recovery).toBeVisible();
+   await expect(recovery).toContainText('Pendente de conferência: esta movimentação ainda não aparece no servidor.');
+   await expect(recovery.locator('code')).toHaveText(pendingEventId);
+
+   // Reenvio 1 grava (+4 un -> 17 un) mas perde a resposta; Reenvio 2 repete mesmo payload/eventId sem duplicar
+   const resentPayloads: Record<string, unknown>[] = [];
+   let resendCalls = 0;
+   await page.route('**/units/*/movements', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    resendCalls++;
+    resentPayloads.push(JSON.parse(route.request().postData() ?? '{}'));
+    if (resendCalls === 1) {
+     await route.fetch();
+     await route.abort('connectionreset');
+     return;
+    }
+    await route.continue();
+   });
+
+   await recovery.getByRole('button', { name: 'Reenviar o mesmo registro' }).click();
+   await expect(recovery).toContainText('Sem conexão com o servidor.');
+   await expect(recovery).toContainText('Pendente de conferência: esta movimentação ainda não aparece no servidor.');
+   await expect(recovery.locator('code')).toHaveText(pendingEventId);
+
+   await recovery.getByRole('button', { name: 'Reenviar o mesmo registro' }).click();
+   await expect(recovery.getByText('Comprovante de movimentação')).toBeVisible();
+   await expect(recovery).toContainText('Esta movimentação já foi gravada no servidor. O saldo não foi alterado de novo.');
+   await expect(recovery).toContainText('Saldo 13 → 17 un');
+   await expect(recovery.locator('code')).toHaveText(pendingEventId);
+
+   expect(resentPayloads.length).toBe(2);
+   expect(resentPayloads[0]).toEqual(pendingPayload);
+   expect(resentPayloads[1]).toEqual(pendingPayload);
+   expect((await stockItem()).quantity).toBe(17);
+
    const finalHistory = (await api(page, 'GET', `/api/orgs/${org.id}/units/${unitId}/movements?productId=${productId}`)).body.items;
-   expect(finalHistory.length).toBe(5);
+   expect(finalHistory.length).toBe(7);
+   expect(finalHistory.filter((m: { eventId: string }) => m.eventId === closeTabEventId).length).toBe(1);
+   expect(finalHistory.filter((m: { eventId: string }) => m.eventId === pendingEventId).length).toBe(1);
    const finalState: FinalState = {
     sku: product.sku, name: product.name, orgId: org.id, orgName: org.displayName, unitId,
-    productId, finalBalance: 10, expectedMovements: 5,
+    productId, finalBalance: 17, expectedMovements: 7,
     eventIds: finalHistory.map((m: { eventId: string }) => m.eventId)
    };
    writeFileSync(join(syncDir, 'final-state.json'), JSON.stringify(finalState));
@@ -288,6 +406,7 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
 
    await page.getByRole('button', { name: 'Sair', exact: true }).click();
    await page.waitForURL(/\/app\?signed_out=1/);
+   writeFileSync(join(syncDir, 'client-b-done.flag'), 'done');
   } finally {
    await context.close();
   }

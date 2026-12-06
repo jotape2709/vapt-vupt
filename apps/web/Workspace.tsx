@@ -1,4 +1,4 @@
-import { useCallback, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { modules } from '../../packages/domain';
 import {
  OrgSettingsSchema, type MovementRecord, type OrgSettings, type Permission, type SettingsEnvelope, type StockItem, type UserPreferences
@@ -6,10 +6,12 @@ import {
 import { Dialog, Icon, Mark } from './components';
 import type { Gateway } from './data/gateway';
 import { useDebounced, usePaged } from './data/hooks';
-import { RequestError } from './data/http';
+import { RequestError, isAbort } from './data/http';
+import { pendingMovementStore, type PendingMovement, type PendingScope } from './data/pendingMovement';
 import { MovementForm, ProductForm } from './forms';
 import { formatQuantity, kindLabel, prefillFromSearch, type MovementKind, type StockFilter } from './inventory';
 import { labels, MovementsPage, Overview, StockPage, formatTime, type Actions, type Copy } from './pages';
+import { PendingRecovery, isRecoveryUnresolved, type PendingRecoverySession } from './PendingRecovery';
 import { SettingsEditor } from './settings';
 import { visualOf } from './theme';
 
@@ -49,6 +51,8 @@ export type WorkspaceProps = {
  setNotice: (n: Notice | null) => void;
  /** Recarrega a configuração do servidor depois de um conflito de versão. */
  reloadSettings?: () => void;
+ /** Escopo isolado por origem, conta, empresa e unidade para retomar movimentação incerta. */
+ pendingScope?: PendingScope;
  planned: Record<string, { title: string; text: string }>;
 };
 
@@ -57,7 +61,7 @@ export type WorkspaceProps = {
  * nenhum estado, cache ou resposta pendente sobrevive à troca.
  */
 export function Workspace(props: WorkspaceProps) {
- const { gateway, envelope, copy, notice, setNotice, permissions } = props;
+ const { gateway, envelope, copy, notice, setNotice, permissions, pendingScope } = props;
  const live = gateway.mode === 'live';
  const [page, setPage] = useState<string>(envelope.settings.navigation.landing);
  const [query, setQuery] = useState('');
@@ -68,12 +72,96 @@ export function Workspace(props: WorkspaceProps) {
  const [draft, setDraft] = useState<OrgSettings | null>(null);
  const [saving, setSaving] = useState(false);
  const [dataVersion, setDataVersion] = useState(0);
- const refresh = () => setDataVersion(v => v + 1);
+ const [recovery, setRecovery] = useState<PendingRecoverySession | null>(null);
+ const mountedRef = useRef(true);
+ const recoverySeqRef = useRef(0);
+ const refresh = useCallback(() => setDataVersion(v => v + 1), []);
 
  const settings = draft ?? envelope.settings;
  const visual = visualOf({ ...envelope, settings }, props.preferences);
  const can = (p: Permission) => permissions.includes(p);
  const name = settings.identity.displayName;
+ const canMove = can('stock.move'), canCreate = can('product.create');
+
+ const checkPending = useCallback(async (attempt: PendingMovement) => {
+  const seq = ++recoverySeqRef.current;
+  setRecovery({ attempt, state: { name: 'checking' } });
+  try {
+   const record = await gateway.findMovement(attempt.payload.eventId);
+   if (!mountedRef.current || recoverySeqRef.current !== seq) return;
+   if (record && record.unitId === gateway.unitId && record.eventId === attempt.payload.eventId) {
+    if (pendingScope) pendingMovementStore.clear(pendingScope, attempt.payload.eventId);
+    refresh();
+    setRecovery({ attempt, state: { name: 'confirmed', movement: record, replayed: true } });
+   } else if (record) {
+    if (pendingScope) pendingMovementStore.clear(pendingScope, attempt.payload.eventId);
+    setRecovery({ attempt, state: { name: 'rejected', message: 'Este identificador pertence a outra unidade.' } });
+   } else {
+    if (pendingScope) pendingMovementStore.updateStatus(pendingScope, attempt.payload.eventId, 'not-recorded');
+    setRecovery({ attempt: { ...attempt, status: 'not-recorded' }, state: { name: 'pending' } });
+   }
+  } catch (e) {
+   if (!mountedRef.current || recoverySeqRef.current !== seq || isAbort(e)) return;
+   if (e instanceof RequestError && (e.kind === 'unauthenticated' || e.kind === 'session_expired')) return;
+   setRecovery({ attempt, state: { name: 'check-error', message: e instanceof Error ? e.message : 'Falha ao consultar o servidor.' } });
+  }
+ }, [gateway, pendingScope, refresh]);
+
+ useEffect(() => {
+  mountedRef.current = true;
+  if (pendingScope) {
+   pendingMovementStore.purgeExpired();
+   const saved = pendingMovementStore.load(pendingScope);
+   if (saved) void checkPending(saved);
+  }
+  return () => {
+   mountedRef.current = false;
+   recoverySeqRef.current++;
+  };
+ }, [pendingScope, checkPending]);
+
+ const resendPending = useCallback(async () => {
+  if (!recovery || !canMove) return;
+  const attempt = recovery.attempt;
+  const seq = ++recoverySeqRef.current;
+  if (pendingScope) pendingMovementStore.save(pendingScope, { ...attempt, status: 'sending' });
+  setRecovery({ attempt, state: { name: 'resending' } });
+  try {
+   const result = await gateway.move(attempt.payload);
+   if (!mountedRef.current || recoverySeqRef.current !== seq) return;
+   if (pendingScope) pendingMovementStore.clear(pendingScope, attempt.payload.eventId);
+   refresh();
+   setRecovery({ attempt, state: { name: 'confirmed', movement: result.movement, replayed: result.replayed } });
+  } catch (e) {
+   if (!mountedRef.current || recoverySeqRef.current !== seq || isAbort(e)) return;
+   const err = e instanceof RequestError ? e : new RequestError('network', 'Falha inesperada ao reenviar.');
+   if (err.kind === 'unauthenticated' || err.kind === 'session_expired') return;
+   if (err.outcomeUnknown) {
+    if (pendingScope) pendingMovementStore.updateStatus(pendingScope, attempt.payload.eventId, 'unknown');
+    setRecovery({ attempt: { ...attempt, status: 'unknown' }, state: { name: 'pending', detail: err.message } });
+    return;
+   }
+   if (pendingScope) pendingMovementStore.clear(pendingScope, attempt.payload.eventId);
+   refresh();
+   setRecovery({ attempt, state: { name: 'rejected', message: err.message, currentBalance: err.body?.current?.quantity } });
+  }
+ }, [recovery, canMove, pendingScope, gateway, refresh]);
+
+ const discardPending = () => {
+  if (!recovery) return;
+  if (pendingScope) pendingMovementStore.clear(pendingScope, recovery.attempt.payload.eventId);
+  setRecovery(null);
+  setNotice({ text: 'Pendência local descartada. Confira o histórico antes de registrar a mesma operação novamente.' });
+ };
+
+ const closeMovementModal = () => {
+  setModal(null);
+  if (!pendingScope) return;
+  const saved = pendingMovementStore.load(pendingScope);
+  if (!saved) return;
+  if (saved.status === 'not-recorded') setRecovery({ attempt: saved, state: { name: 'pending' } });
+  else void checkPending(saved);
+ };
 
  const changePage = (p: string, options: { query?: string; filter?: StockFilter; product?: { id: string; name: string } | null } = {}) => {
   setPage(p); setQuery(options.query ?? ''); setFilter(options.filter ?? 'all'); setHistoryProduct(options.product ?? null); setHistoryKind('all'); setDraft(null); setNotice(null);
@@ -81,7 +169,19 @@ export function Workspace(props: WorkspaceProps) {
  };
 
  const actions: Actions = {
-  move: (product, kind) => setModal({ type: 'movement', product, kind }),
+  move: (product, kind) => {
+   if (recovery && isRecoveryUnresolved(recovery.state)) {
+    setNotice({ tone: 'error', text: 'Há uma movimentação pendente de conferência nesta unidade. Confira ou reenvie o registro pendente antes de iniciar outro.' });
+    requestAnimationFrame(() => {
+     const el = document.getElementById('pending-recovery');
+     el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+     el?.focus();
+    });
+    return;
+   }
+   if (recovery) setRecovery(null);
+   setModal({ type: 'movement', product, kind });
+  },
   createProduct: term => setModal({ type: 'product', prefill: term ? prefillFromSearch(term) : undefined }),
   openStock: (q = '', f = 'all') => changePage('inventory', { query: q, filter: f }),
   openHistory: product => changePage('movements', { product: product ? { id: product.id, name: product.name } : null })
@@ -119,7 +219,6 @@ export function Workspace(props: WorkspaceProps) {
  };
 
  const visibleModules = modules.filter(m => m === 'overview' || settings.modules.includes(m));
- const canMove = can('stock.move'), canCreate = can('product.create');
  const primaryAction = ['overview', 'inventory', 'movements'].includes(page) && canMove
   ? <button className="primary" onClick={() => actions.move()}><Icon name="plus" />Registrar movimentação</button>
   : page === 'products' && canCreate ? <button className="primary" onClick={() => actions.createProduct(query)}><Icon name="plus" />Novo produto</button> : null;
@@ -170,6 +269,16 @@ export function Workspace(props: WorkspaceProps) {
      <button className="icon-button" onClick={() => setNotice(null)} aria-label="Dispensar mensagem"><Icon name="close" /></button>
     </div>}
 
+    {recovery && <PendingRecovery
+     session={recovery}
+     canMove={canMove}
+     onRecheck={() => void checkPending(recovery.attempt)}
+     onResend={() => void resendPending()}
+     onDiscard={discardPending}
+     onDismiss={() => setRecovery(null)}
+     onOpenHistory={p => actions.openHistory(p)}
+    />}
+
     {page === 'overview' && <OverviewContainer gateway={gateway} refresh={dataVersion} blocks={settings.overview.blocks} actions={actions} copy={copy} canMove={canMove} canCreate={canCreate} />}
     {(page === 'inventory' || page === 'products') && <StockContainer gateway={gateway} refresh={dataVersion} displayName={name} mode={page} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} actions={actions} copy={copy} canMove={canMove} canCreate={canCreate} />}
     {page === 'movements' && <HistoryContainer gateway={gateway} refresh={dataVersion} product={historyProduct} setProduct={setHistoryProduct} kind={historyKind} setKind={setHistoryKind} actions={actions} copy={copy} canMove={canMove} />}
@@ -182,9 +291,12 @@ export function Workspace(props: WorkspaceProps) {
    </main>
   </div>
 
-  {modal?.type === 'movement' && <Dialog title="Registrar movimentação" description={live ? `${name} · ${props.unitName}. O saldo só muda depois da confirmação do servidor.` : `${name} · registro local na demonstração. Nada é enviado a servidor.`} close={() => setModal(null)}>
+  {modal?.type === 'movement' && <Dialog title="Registrar movimentação" description={live ? `${name} · ${props.unitName}. O saldo só muda depois da confirmação do servidor.` : `${name} · registro local na demonstração. Nada é enviado a servidor.`} close={closeMovementModal}>
    <MovementForm searchProducts={(q, signal) => gateway.listStock(q, signal)} initialProduct={modal.product} initialKind={modal.kind} live={live}
     submit={m => gateway.move(m)} verify={id => gateway.findMovement(id)} canCreateProduct={canCreate}
+    onBeforeSubmit={pendingScope ? attempt => { pendingMovementStore.save(pendingScope, attempt); } : undefined}
+    onAttemptStatus={pendingScope ? (id, status) => { pendingMovementStore.updateStatus(pendingScope, id, status); } : undefined}
+    onAttemptResolved={pendingScope ? id => { pendingMovementStore.clear(pendingScope, id); } : undefined}
     createProduct={() => setModal({ type: 'product' })}
     onConfirmed={(movement, replayed) => { setModal(null); refresh(); setNotice(movementNotice(movement, replayed)); }} />
   </Dialog>}
