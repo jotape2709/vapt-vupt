@@ -3,7 +3,7 @@ import type { PoolClient } from 'pg';
 import {
  changedSections, OrgSettingsSchema, roleMatrix, StockQuerySchema, MovementQuerySchema, UserPreferencesSchema,
  type Context, type LogoResult, type Me, type MovementCreate, type MovementPage, type MovementRecord, type MovementResult,
- type OrgSettings, type ProductCreate, type SettingsEnvelope, type StockItem, type StockPage, type StockQuery, type MovementQuery, type UserPreferences
+ type OrgSettings, type ProductCreate, type SettingsEnvelope, type StockItem, type StockPage, type StockQuery, type MovementQuery, type UnitFreshness, type UserPreferences
 } from '../../packages/domain/contracts';
 import type { Database, Identity } from './db';
 import { ApiError, forbidden, notFound } from './errors';
@@ -309,6 +309,38 @@ export class Operations {
    return {
     organizationId: org, unitId, total, items: page.map(toRecord),
     nextCursor: rows.rows.length > query.limit && last ? encodeCursor([last.created_cursor, last.id]) : null
+   };
+  });
+ }
+
+ /**
+  * Consulta leve para sincronização de outra tela aberta: resume em uma única leitura
+  * o último evento, a soma de versões do saldo da unidade e o estado do catálogo da empresa.
+  */
+ unitFreshness(identity: Identity, org: string, unitId: string): Promise<UnitFreshness> {
+  return this.db.asMember(identity, org, 'stock.read', async db => {
+   await requireUnit(db, org, unitId);
+   const r = await db.query<{
+    latest_event_id: string | null;
+    latest_recorded_at: Date | null;
+    stock_sig: string;
+    catalog_sig: string;
+   }>(`SELECT
+    (SELECT id FROM inventory_events WHERE organization_id=$1 AND unit_id=$2 ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_event_id,
+    (SELECT created_at FROM inventory_events WHERE organization_id=$1 AND unit_id=$2 ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_recorded_at,
+    (SELECT coalesce(sum(version), 0)::text || ':' || count(*)::text || ':' || coalesce(trunc(extract(epoch FROM max(updated_at)) * 1000)::bigint::text, '0')
+     FROM stock_levels WHERE organization_id=$1 AND unit_id=$2) AS stock_sig,
+    (SELECT count(*)::text || ':' || coalesce(trunc(extract(epoch FROM max(updated_at)) * 1000)::bigint::text, '0')
+     FROM products WHERE organization_id=$1) AS catalog_sig`, [org, unitId]);
+   const row = r.rows[0];
+   const revision = `${row.latest_event_id ?? 'none'}|${row.stock_sig}|${row.catalog_sig}`;
+   return {
+    organizationId: org,
+    unitId,
+    revision,
+    latestEventId: row.latest_event_id,
+    latestRecordedAt: row.latest_recorded_at ? row.latest_recorded_at.toISOString() : null,
+    checkedAt: new Date().toISOString()
    };
   });
  }

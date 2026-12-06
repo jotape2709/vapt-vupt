@@ -1,5 +1,17 @@
 # Registro de validação
 
+## Intranet — Entrega B, item 2 (atualização automática entre telas abertas) — 2026-12-06
+
+Base: `main` em `3d42e1e7abf3c7a47a2e5b49016ed1a868908979` (PR #13 integrado; CI pós-merge `47603173245` aprovado nos 3 jobs), branch `intranet/entrega-b-atualizacao`. Executado de fato em Linux (Node.js 22.23.5, Docker 29.10.0, Compose v5.8.0):
+
+- `npm audit --json` (**0 vulnerabilidades**), `npm run lint`, `npm run build` (424,93 kB / 128,96 kB gzip) e `npm run build:server`: **passou**.
+- `npm run db:migrate` e `node --import tsx --test --test-concurrency=1 tests/*.test.ts` com PostgreSQL 17 descartável: **62 aprovados**, 0 falhas, 0 ignorados (inclui 4 novos testes de unidade em `tests/live-sync.test.ts`, 1 novo teste de guarda `organizationId`/`unitId` em `tests/web-data.test.ts` e 1 novo teste de integração real de `GET /freshness` em `tests/api.integration.test.ts`, além das regressões de `tests/pending-movement.test.ts` e `tests/intranet-profile.test.ts`).
+- `scripts/compat-previous.sh 93d11243e61df55880f0159d39d554e5f1219481`: **40/40 aprovados** (sem migração de schema).
+- `npm run test:browser` (Chrome local): **32/32 aprovados**.
+- Regressão dev `localhost` (`VV_COMPOSE_CLEAN=1 bash scripts/compose-validate.sh` + `npm run test:e2e-real`): **passou** (`15 + 1` pós-reinício), comprovando atualização automática sem F5 em segunda sessão aberta (**1355 ms**, meta ≤ 5000 ms) preservando busca, filtro, foco e formulário aberto durante conflito (`8` e `8b`), reconexão após queda sem limpar a tabela, descarte de `freshness` atrasado na troca de empresa (`9`) e todas as regressões de retomada durável (`10c` e `10d`).
+- Compatibilidade do proxy de nuvem (`deploy/cloud/caddy/Caddyfile` validado no `caddy:2.11`) e ensaio autônomo de intranet sem WAN (`VV_OFFLINE_ONLY=1 bash deploy/intranet/test/drill.sh`): **passou em 264 s** com dois clientes virtuais independentes (`client-a` desktop 1440 px e `client-b` móvel 390 px, TLS estrito sem `ignoreHTTPSErrors`, redes `internal: true`): segunda tela aberta exibiu o novo saldo (`15 un → 21 un`) sem F5 em **1641 ms** (meta ≤ 5000 ms) preservando busca, filtro `Suficiente`, foco e zero overflow horizontal; reconexão após queda validada; formulário aberto preservado durante conflito; regressões da Entrega B item 1 validadas; reinício completo em 46 s preservando 23 un e 8 movimentações únicas; 1141 linhas de log sem segredos. Detalhes em [docs/INTRANET-ENTREGA-B.md](INTRANET-ENTREGA-B.md).
+- **Não executado / pendente:** backup/restauração offline da intranet (Entrega C); validação física em dispositivos reais (PC Windows, Android, iPhone/Safari) e rede/DNS/Wi-Fi da loja (Entrega D). O aceite de estoque não aprova vendas/PDV, pagamentos, emissão fiscal ou conformidade LGPD.
+
 ## Intranet — Entrega B, item 1 (retomada de movimentação incerta) — 2026-12-06
 
 Base: `main` em `a222b32dd3ac48910c2126a2667bfaa6ba18ea80` (PR #12 integrado; CI pós-merge `47599614781` aprovado nos 3 jobs), branch `intranet/entrega-b-retomada`. Executado de fato em Linux (Node.js 22.23.5, Docker 29.10.0, Compose v5.8.0):

@@ -200,6 +200,10 @@ export function buildApp(deps: Deps, options: AppOptions) {
    const p = unitParams.parse(req.params);
    return deps.ops.stock(who(req), p.orgId, p.unitId, req.query as Record<string, string>);
   });
+  api.get('/orgs/:orgId/units/:unitId/freshness', { config: { rateLimit: { max: options.rateLimitMax ?? 600, timeWindow: '1 minute' } } }, async req => {
+   const p = unitParams.parse(req.params);
+   return deps.ops.unitFreshness(who(req), p.orgId, p.unitId);
+  });
   api.post('/orgs/:orgId/products', async (req, reply) => {
    const product = await deps.ops.createProduct(who(req), orgParams.parse(req.params).orgId, ProductCreateSchema.parse(req.body));
    return reply.code(201).send(product);

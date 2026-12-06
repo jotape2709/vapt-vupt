@@ -5,7 +5,7 @@ import {
 } from '../../packages/domain/contracts';
 import { Dialog, Icon, Mark } from './components';
 import type { Gateway } from './data/gateway';
-import { useDebounced, usePaged } from './data/hooks';
+import { useDebounced, usePaged, useUnitSync } from './data/hooks';
 import { RequestError, isAbort } from './data/http';
 import { pendingMovementStore, type PendingMovement, type PendingScope } from './data/pendingMovement';
 import { MovementForm, ProductForm } from './forms';
@@ -72,10 +72,13 @@ export function Workspace(props: WorkspaceProps) {
  const [draft, setDraft] = useState<OrgSettings | null>(null);
  const [saving, setSaving] = useState(false);
  const [dataVersion, setDataVersion] = useState(0);
+ const [syncVersion, setSyncVersion] = useState(0);
  const [recovery, setRecovery] = useState<PendingRecoverySession | null>(null);
  const mountedRef = useRef(true);
  const recoverySeqRef = useRef(0);
  const refresh = useCallback(() => setDataVersion(v => v + 1), []);
+ const silentRefresh = useCallback(() => setSyncVersion(v => v + 1), []);
+ const { status: syncStatus, checkNow: checkSyncNow } = useUnitSync(gateway, silentRefresh);
 
  const settings = draft ?? envelope.settings;
  const visual = visualOf({ ...envelope, settings }, props.preferences);
@@ -223,7 +226,7 @@ export function Workspace(props: WorkspaceProps) {
   ? <button className="primary" onClick={() => actions.move()}><Icon name="plus" />Registrar movimentação</button>
   : page === 'products' && canCreate ? <button className="primary" onClick={() => actions.createProduct(query)}><Icon name="plus" />Novo produto</button> : null;
 
- return <div className={'workspace ' + visual.mode + ' ' + visual.density + ' font-' + visual.font} data-accent={visual.accent} data-mode={gateway.mode} style={{ colorScheme: visual.mode } as CSSProperties}>
+ return <div className={'workspace ' + visual.mode + ' ' + visual.density + ' font-' + visual.font} data-accent={visual.accent} data-mode={gateway.mode} data-sync-status={live ? syncStatus : undefined} style={{ colorScheme: visual.mode } as CSSProperties}>
   <a className="skip" href="#content">Pular para o conteúdo</a>
   <aside className="sidebar">
    <button className="brand-button" onClick={props.onBrand} aria-label="Voltar ao site"><Mark /></button>
@@ -235,7 +238,7 @@ export function Workspace(props: WorkspaceProps) {
    <div className="nav-scroller">
     <nav aria-label="Aplicativo">{visibleModules.map(m => <button key={m} className={page === m ? 'selected' : ''} onClick={() => changePage(m)} aria-current={page === m ? 'page' : undefined}>
      <Icon name={m} /><span>{labels[m]}</span>
-     {m === 'inventory' && <CriticalBadge gateway={gateway} refresh={dataVersion} />}
+     {m === 'inventory' && <CriticalBadge gateway={gateway} refresh={dataVersion} silentRefresh={syncVersion} />}
     </button>)}</nav>
     <div className="sidebar-bottom">
      <button className={page === 'settings' ? 'selected' : ''} onClick={() => changePage('settings')} aria-current={page === 'settings' ? 'page' : undefined}><Icon name="settings" />Personalização</button>
@@ -251,6 +254,11 @@ export function Workspace(props: WorkspaceProps) {
     <div><span className={'demo-pill' + (live ? ' live' : '')}>{props.pill}</span><button onClick={props.toggleMode} aria-label={visual.mode === 'light' ? 'Ativar modo escuro' : 'Ativar modo claro'}><Icon name="sun" /></button></div>
    </header>
    {props.banner}
+   {live && syncStatus === 'reconnecting' && <div className="sync-banner" role="status" aria-live="polite">
+    <span className="spinner" aria-hidden="true" />
+    <span className="grow-text">Sem conexão com o servidor. Os dados em tela podem estar desatualizados; consultaremos novamente assim que a conexão voltar.</span>
+    <button type="button" className="notice-action" onClick={checkSyncNow}>Consultar agora</button>
+   </div>}
 
    <main id="content" tabIndex={-1}>
     <header className="page-heading">
@@ -279,9 +287,9 @@ export function Workspace(props: WorkspaceProps) {
      onOpenHistory={p => actions.openHistory(p)}
     />}
 
-    {page === 'overview' && <OverviewContainer gateway={gateway} refresh={dataVersion} blocks={settings.overview.blocks} actions={actions} copy={copy} canMove={canMove} canCreate={canCreate} />}
-    {(page === 'inventory' || page === 'products') && <StockContainer gateway={gateway} refresh={dataVersion} displayName={name} mode={page} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} actions={actions} copy={copy} canMove={canMove} canCreate={canCreate} />}
-    {page === 'movements' && <HistoryContainer gateway={gateway} refresh={dataVersion} product={historyProduct} setProduct={setHistoryProduct} kind={historyKind} setKind={setHistoryKind} actions={actions} copy={copy} canMove={canMove} />}
+    {page === 'overview' && <OverviewContainer gateway={gateway} refresh={dataVersion} silentRefresh={syncVersion} blocks={settings.overview.blocks} actions={actions} copy={copy} canMove={canMove} canCreate={canCreate} />}
+    {(page === 'inventory' || page === 'products') && <StockContainer gateway={gateway} refresh={dataVersion} silentRefresh={syncVersion} displayName={name} mode={page} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} actions={actions} copy={copy} canMove={canMove} canCreate={canCreate} />}
+    {page === 'movements' && <HistoryContainer gateway={gateway} refresh={dataVersion} silentRefresh={syncVersion} product={historyProduct} setProduct={setHistoryProduct} kind={historyKind} setKind={setHistoryKind} actions={actions} copy={copy} canMove={canMove} />}
     {props.planned[page] && <section className="panel"><div className="empty"><Icon name={page} /><h2>{props.planned[page].title}</h2><p>{props.planned[page].text}</p></div><div className="panel-foot">Módulo planejado • sem operações externas</div></section>}
     {page === 'settings' && <SettingsEditor settings={settings} setDraft={setDraft} dirty={!!draft} save={() => void saveSettings()} cancel={() => setDraft(null)} saving={saving}
      canIdentity={can('settings.identity')} canAppearance={can('settings.appearance')} logoUrl={envelope.logoUrl}
@@ -315,42 +323,42 @@ export function Workspace(props: WorkspaceProps) {
 
 /* ---------- Contêineres de dados: montam só quando a página está ativa ---------- */
 
-type Base = { gateway: Gateway; refresh: number };
+type Base = { gateway: Gateway; refresh: number; silentRefresh: number };
 
-function CriticalBadge({ gateway, refresh }: Base) {
- const data = usePaged(gateway.organizationId + '|badge', refresh, useCallback(async (_c: string | undefined, signal: AbortSignal) => {
+function CriticalBadge({ gateway, refresh, silentRefresh }: Base) {
+ const data = usePaged(`${gateway.organizationId}|${gateway.unitId}|badge`, refresh, useCallback(async (_c: string | undefined, signal: AbortSignal) => {
   const page = await gateway.listStock({ status: 'critical', limit: 1 }, signal);
   return { items: [], nextCursor: null, extra: page.counts.critical };
- }, [gateway]));
+ }, [gateway]), silentRefresh);
  const n = data.extra ?? 0;
  return n > 0 ? <span className="nav-count" aria-label={`${n} abaixo do mínimo`}>{n}</span> : null;
 }
 
-function OverviewContainer({ gateway, refresh, ...rest }: Base & Omit<Parameters<typeof Overview>[0], 'critical' | 'recent'>) {
- const critical = usePaged(gateway.organizationId + '|critical', refresh, useCallback(async (_c: string | undefined, signal: AbortSignal) => {
+function OverviewContainer({ gateway, refresh, silentRefresh, ...rest }: Base & Omit<Parameters<typeof Overview>[0], 'critical' | 'recent'>) {
+ const critical = usePaged(`${gateway.organizationId}|${gateway.unitId}|critical`, refresh, useCallback(async (_c: string | undefined, signal: AbortSignal) => {
   const page = await gateway.listStock({ status: 'critical', limit: 6 }, signal);
   return { items: page.items, nextCursor: null, extra: page.counts };
- }, [gateway]));
- const recent = usePaged(gateway.organizationId + '|recent', refresh, useCallback(async (_c: string | undefined, signal: AbortSignal) => {
+ }, [gateway]), silentRefresh);
+ const recent = usePaged(`${gateway.organizationId}|${gateway.unitId}|recent`, refresh, useCallback(async (_c: string | undefined, signal: AbortSignal) => {
   const page = await gateway.listMovements({ limit: 5 }, signal);
   return { items: page.items, nextCursor: null, extra: page.total };
- }, [gateway]));
+ }, [gateway]), silentRefresh);
  return <Overview critical={critical} recent={recent} {...rest} />;
 }
 
-function StockContainer({ gateway, refresh, query, filter, ...rest }: Base & Omit<Parameters<typeof StockPage>[0], 'stock'>) {
+function StockContainer({ gateway, refresh, silentRefresh, query, filter, ...rest }: Base & Omit<Parameters<typeof StockPage>[0], 'stock'>) {
  const q = useDebounced(query.trim(), 200);
- const stock = usePaged(`${gateway.organizationId}|stock|${q}|${filter}`, refresh, useCallback(async (cursor: string | undefined, signal: AbortSignal) => {
+ const stock = usePaged(`${gateway.organizationId}|${gateway.unitId}|stock|${q}|${filter}`, refresh, useCallback(async (cursor: string | undefined, signal: AbortSignal) => {
   const page = await gateway.listStock({ q, status: filter, cursor, limit: 50 }, signal);
   return { items: page.items, nextCursor: page.nextCursor, extra: page.counts };
- }, [gateway, q, filter]));
+ }, [gateway, q, filter]), silentRefresh);
  return <StockPage stock={stock} query={query} filter={filter} {...rest} />;
 }
 
-function HistoryContainer({ gateway, refresh, product, kind, ...rest }: Base & Omit<Parameters<typeof MovementsPage>[0], 'history'>) {
- const history = usePaged(`${gateway.organizationId}|history|${product?.id ?? ''}|${kind}`, refresh, useCallback(async (cursor: string | undefined, signal: AbortSignal) => {
+function HistoryContainer({ gateway, refresh, silentRefresh, product, kind, ...rest }: Base & Omit<Parameters<typeof MovementsPage>[0], 'history'>) {
+ const history = usePaged(`${gateway.organizationId}|${gateway.unitId}|history|${product?.id ?? ''}|${kind}`, refresh, useCallback(async (cursor: string | undefined, signal: AbortSignal) => {
   const page = await gateway.listMovements({ productId: product?.id, kind: kind === 'all' ? undefined : kind, cursor, limit: 50 }, signal);
   return { items: page.items, nextCursor: page.nextCursor, extra: page.total };
- }, [gateway, product?.id, kind]));
+ }, [gateway, product?.id, kind]), silentRefresh);
  return <MovementsPage history={history} product={product} kind={kind} {...rest} />;
 }

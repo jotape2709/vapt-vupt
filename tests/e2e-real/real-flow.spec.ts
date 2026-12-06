@@ -160,17 +160,15 @@ test('7. resposta perdida: resultado desconhecido e reconciliação pelo identif
  await expect(row).toContainText('15 un');
 });
 
-test('8. duas sessões no mesmo produto: conflito orienta revisar o saldo', async () => {
- await ana.getByRole('button', { name: /^Estoque/ }).click();
- await ana.getByRole('searchbox', { name: 'Buscar produto' }).fill(product.sku);
- // A tela de Ana não se atualiza sozinha: ela ainda vê o saldo de antes da entrada de Bruno.
+test('8. duas sessões no mesmo produto: segunda tela atualiza e conflito em formulário aberto orienta revisar o saldo', async () => {
+ // A tela de Ana ficou aberta desde o teste 3 (12 un) e já deve refletir automaticamente os 15 un após as movimentações de Bruno.
  const anaRow = ana.getByRole('row').filter({ hasText: product.sku });
- await expect(anaRow).toContainText('12 un');
+ await expect(anaRow).toContainText('15 un', { timeout: 5_000 });
  await anaRow.getByRole('button', { name: `Registrar saída de ${product.name}` }).click();
  const anaMove = ana.getByRole('dialog', { name: 'Registrar movimentação' });
  await anaMove.getByLabel(/^Quantidade/).fill('4');
  await anaMove.getByRole('button', { name: 'Venda no balcão' }).click();
- // Enquanto o formulário de Ana está aberto, Bruno registra no mesmo produto.
+ // Enquanto o formulário de Ana está aberto, Bruno registra no mesmo produto (-1 un -> 14 un).
  const brunoRow = bruno.getByRole('row').filter({ hasText: product.sku });
  await brunoRow.getByRole('button', { name: `Registrar saída de ${product.name}` }).click();
  const brunoMove = bruno.getByRole('dialog', { name: 'Registrar movimentação' });
@@ -178,6 +176,11 @@ test('8. duas sessões no mesmo produto: conflito orienta revisar o saldo', asyn
  await brunoMove.getByRole('button', { name: 'Consumo interno' }).click();
  await brunoMove.getByRole('button', { name: 'Registrar saída', exact: true }).click();
  await expect(bruno.getByRole('status').filter({ hasText: 'Saída confirmada pelo servidor' })).toBeVisible();
+ // Aguarda um ciclo da sincronização leve: o formulário aberto de Ana deve permanecer preservado.
+ await ana.waitForTimeout(2300);
+ await expect(anaMove).toBeVisible();
+ await expect(anaMove.getByLabel(/^Quantidade/)).toHaveValue('4');
+ await expect(anaMove.getByLabel('Motivo', { exact: true })).toHaveValue('Venda no balcão');
  await anaMove.getByRole('button', { name: 'Registrar saída', exact: true }).click();
  await expect(anaMove.getByRole('alert').filter({ hasText: 'O saldo deste produto mudou' })).toContainText('Saldo atual: 14 un');
  await expect(anaMove.locator('.balance-preview')).toContainText('Saldo atual14 un');
@@ -186,8 +189,61 @@ test('8. duas sessões no mesmo produto: conflito orienta revisar o saldo', asyn
  await expect(ana.getByRole('status').filter({ hasText: 'Saída confirmada pelo servidor' })).toContainText('Saldo 14 → 10 un.');
 });
 
+test('8b. atualização automática em segunda tela aberta (<=5s sem F5), preservando busca/filtro/foco e reconexão', async () => {
+ // Bruno mantém o estoque aberto com busca, filtro e foco ativos antes da movimentação de Ana.
+ const brunoSearch = bruno.getByRole('searchbox', { name: 'Buscar produto' });
+ await bruno.getByRole('button', { name: /^Estoque/ }).click();
+ await brunoSearch.fill(product.sku);
+ await bruno.getByRole('button', { name: /^Suficiente/ }).click();
+ const brunoRow = bruno.getByRole('row').filter({ hasText: product.sku });
+ await expect(brunoRow).toContainText('10 un', { timeout: 5_000 });
+ await brunoSearch.focus();
+
+ // Ana confirma entrada (+2 un -> 12 un) em outra sessão independente.
+ const anaRow = ana.getByRole('row').filter({ hasText: product.sku });
+ await expect(anaRow).toContainText('10 un');
+ await anaRow.getByRole('button', { name: `Registrar entrada de ${product.name}` }).click();
+ const anaMove = ana.getByRole('dialog', { name: 'Registrar movimentação' });
+ await anaMove.getByLabel(/^Quantidade/).fill('2');
+ await anaMove.getByLabel('Motivo', { exact: true }).fill('Entrada refletida sem F5');
+ await anaMove.getByRole('button', { name: 'Registrar entrada', exact: true }).click();
+ await expect(ana.getByRole('status').filter({ hasText: 'Entrada confirmada pelo servidor' })).toContainText('Saldo 10 → 12 un.');
+ const confirmedAt = Date.now();
+
+ // Segunda tela (Bruno) atualiza automaticamente sem F5 dentro de 5 s preservando busca, filtro e foco.
+ await expect(brunoRow).toContainText('12 un', { timeout: 5_000 });
+ const elapsedMs = Math.max(0, Date.now() - confirmedAt);
+ expect(elapsedMs).toBeLessThanOrEqual(5_000);
+ await expect(brunoSearch).toHaveValue(product.sku);
+ await expect(bruno.getByRole('button', { name: /^Suficiente/ })).toHaveAttribute('aria-pressed', 'true');
+ expect(await bruno.evaluate(() => document.activeElement?.getAttribute('type'))).toBe('search');
+ console.log(`  ✓ Atualização automática sem F5 (dev e2e-real): 10 un → 12 un em ${elapsedMs} ms (meta <= 5000 ms)`);
+
+ // Simula queda de conexão em Bruno: tabela permanece visível com aviso; após reconectar consulta novamente e traz o novo saldo.
+ await bruno.route('**/units/*/freshness', route => route.abort('failed'));
+ await expect(bruno.locator('.sync-banner')).toContainText('Sem conexão com o servidor.', { timeout: 6_000 });
+ await expect(brunoRow).toContainText('12 un');
+ await expect(brunoSearch).toHaveValue(product.sku);
+
+ // Enquanto Bruno está desconectado, Ana registra saída (-2 un -> 10 un).
+ await anaRow.getByRole('button', { name: `Registrar saída de ${product.name}` }).click();
+ const anaIssue = ana.getByRole('dialog', { name: 'Registrar movimentação' });
+ await anaIssue.getByLabel(/^Quantidade/).fill('2');
+ await anaIssue.getByLabel('Motivo', { exact: true }).fill('Saída durante queda de rede');
+ await anaIssue.getByRole('button', { name: 'Registrar saída', exact: true }).click();
+ await expect(ana.getByRole('status').filter({ hasText: 'Saída confirmada pelo servidor' })).toContainText('Saldo 12 → 10 un.');
+
+ // Conexão de Bruno volta: consulta imediatamente o servidor e exibe 10 un sem F5.
+ await bruno.unroute('**/units/*/freshness');
+ await bruno.evaluate(() => window.dispatchEvent(new Event('online')));
+ await expect(bruno.locator('.sync-banner')).toHaveCount(0, { timeout: 5_000 });
+ await expect(brunoRow).toContainText('10 un', { timeout: 5_000 });
+ await expect(brunoSearch).toHaveValue(product.sku);
+});
+
 test('9. troca de empresa descarta respostas atrasadas da empresa anterior', async () => {
  await ana.route(`**/api/orgs/${ids.aurora}/units/*/stock*`, async route => { await new Promise(r => setTimeout(r, 2500)); await route.continue().catch(() => undefined); });
+ await ana.route(`**/api/orgs/${ids.aurora}/units/*/freshness*`, async route => { await new Promise(r => setTimeout(r, 2500)); await route.continue().catch(() => undefined); });
  await ana.getByRole('button', { name: /^Produtos/ }).click();
  await ana.getByLabel('Selecionar empresa').selectOption(ids.vertice!);
  await expect(ana.locator('.topbar')).toContainText('Adega Vértice');
@@ -395,7 +451,7 @@ test('10d. pendente de conferência (404), isolamento em computador compartilhad
   await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(product.sku);
   await expect(page.getByRole('row').filter({ hasText: product.sku })).toContainText('17 un');
   const hist = (await api(page, 'GET', `/api/orgs/${ids.aurora}/units/${ids.auroraUnit}/movements?productId=${ids.productId}`)).body.items;
-  expect(hist.length).toBe(7);
+  expect(hist.length).toBe(9);
   expect(hist.filter((m: { eventId: string }) => m.eventId === eventId).length).toBe(1);
  } finally {
   await context.close();
@@ -408,7 +464,8 @@ test('11. sessão expirada descarta os dados; logout encerra no servidor e no pr
   const pool = new Pool({ connectionString: adminUrl, max: 1 });
   try { await pool.query("UPDATE sessions SET idle_expires_at=now() - interval '1 second' WHERE subject=$1 AND revoked_at IS NULL", ['a0000000-0000-4000-8000-0000000000b2']); }
   finally { await pool.end(); }
-  await bruno.getByRole('button', { name: /^Movimentações/ }).click();
+  const navBtn = bruno.getByRole('button', { name: /^Movimentações/ });
+  if (await navBtn.isVisible()) await navBtn.click().catch(() => undefined);
   await expect(bruno.getByRole('heading', { name: 'Sua sessão terminou' })).toBeVisible();
   await shot(bruno, '11-bruno-expired');
  } else test.info().annotations.push({ type: 'não executado', description: 'expiração: E2E_ADMIN_DATABASE_URL ausente' });
@@ -422,5 +479,5 @@ test('11. sessão expirada descarta os dados; logout encerra no servidor e no pr
  await expect(ana.locator('#password')).toBeVisible();
 
  const balance = 17;
- writeFileSync(stateFile, JSON.stringify({ sku: product.sku, name: product.name, balance, expectedMovements: 7, aurora: ids.aurora, unit: ids.auroraUnit }));
+ writeFileSync(stateFile, JSON.stringify({ sku: product.sku, name: product.name, balance, expectedMovements: 9, aurora: ids.aurora, unit: ids.auroraUnit }));
 });

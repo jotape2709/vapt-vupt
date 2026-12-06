@@ -44,9 +44,11 @@ Desconexão da internet não significa desconexão da intranet; `navigator.onLin
 
 O navegador não recebe tokens. A API faz Authorization Code + PKCE com `openid-client`, valida o ID Token e cria uma sessão no PostgreSQL; o cookie é opaco e HttpOnly. Escolhido em vez de SPA com tokens porque elimina tokens em JavaScript, permite revogação imediata e mantém tudo no mesmo domínio. Custo: estado de sessão no banco e CSRF obrigatório (token sincronizador + verificação de origem). Detalhes em [AUTH.md](AUTH.md). O `jose`/Bearer do ciclo anterior foi removido junto com o repositório antigo.
 
-## ADR 007 — Listas no servidor (ciclo 02)
+## ADR 007 — Listas no servidor e sincronização entre telas (ciclo 02 e entrega B, item 2)
 
 Estoque e histórico são paginados por cursor (keyset): `lower(name), id` e `created_at, id`, com cursores opacos. A busca usa `vv_normalize` (sem acentos, sem extensão do PostgreSQL) numa coluna gerada e `LIKE` com escape. Contagens (todos, repor, suficiente, catálogo) vêm do servidor, então a interface não trunca em 1.000 produtos nem em 200 registros. Testado com mais de 1.005 produtos e 205 movimentações.
+
+Entrega B (item 2): em `/app`, [`LiveSyncController`](../apps/web/data/liveSync.ts) consulta `GET /api/orgs/:orgId/units/:unitId/freshness` (uma única leitura SQL leve com RLS e `stock.read`, sem migração de banco) a cada 2 s apenas enquanto a aba está visível e imediatamente ao voltar para a aba ou após reconexão. Quando a revisão da unidade muda (ou após queda de rede), `usePaged` revalida silenciosamente as páginas carregadas sem desmontar tabela nem perder busca, filtros, foco ou formulários em edição. `ApiGateway` cancela requisições em andamento ao trocar de empresa/unidade ou sair (`AbortController`) e descarta respostas que declarem outra organização ou outra unidade.
 
 ## Evolução do domínio
 

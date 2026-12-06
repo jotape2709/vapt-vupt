@@ -1,6 +1,6 @@
 import type {
  MovementCreate, MovementPage, MovementQuery, MovementRecord, MovementResult, OrgSettings,
- ProductCreate, SettingsEnvelope, StockItem, StockPage, StockQuery
+ ProductCreate, SettingsEnvelope, StockItem, StockPage, StockQuery, UnitFreshness
 } from '../../../packages/domain/contracts';
 
 /**
@@ -20,6 +20,8 @@ export interface Gateway {
  /** Reconciliação: o evento existe (registrado) ou null (não registrado; seguro reenviar o mesmo id). */
  findMovement(eventId: string): Promise<MovementRecord | null>;
  listMovements(query: MovementQuery, signal?: AbortSignal): Promise<MovementPage>;
+ /** Consulta leve para detectar alterações feitas por outro terminal na mesma empresa/unidade. */
+ unitFreshness?(signal?: AbortSignal): Promise<UnitFreshness>;
  saveSettings(expectedVersion: number, settings: OrgSettings): Promise<SettingsEnvelope>;
  uploadLogo(file: File): Promise<{ assetId: string; previewUrl: string }>;
  dispose(): void;

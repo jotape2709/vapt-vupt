@@ -81,3 +81,36 @@ test('reconciliação: 404 significa não registrado (null), não erro', async (
   assert.equal(await pending, null);
  } finally { f.restore(); }
 });
+
+test('freshness e estoque descartam resposta atrasada ou de outra empresa/unidade', async () => {
+ const f = fakeFetch();
+ const otherUnit = '30000000-0000-4000-8000-0000000000f2';
+ const fresh = (org: string, u: string) => ({
+  organizationId: org, unitId: u, revision: 'rev-1', latestEventId: null, latestRecordedAt: null, checkedAt: '2026-12-06T03:00:00.000Z'
+ });
+ try {
+  const api = new ApiClient(() => undefined);
+  const gw = new ApiGateway(api, A, unit);
+
+  // Resposta de outra unidade no listStock é descartada
+  const badStockUnit = gw.listStock({});
+  f.calls[0].resolve({ ...page(A), unitId: otherUnit });
+  await assert.rejects(badStockUnit, (e: RequestError) => e.kind === 'invalid_response');
+
+  // Resposta de outra empresa no unitFreshness é descartada
+  const badFreshOrg = gw.unitFreshness();
+  f.calls[1].resolve(fresh(B, unit));
+  await assert.rejects(badFreshOrg, (e: RequestError) => e.kind === 'invalid_response');
+
+  // Resposta de outra unidade no unitFreshness é descartada
+  const badFreshUnit = gw.unitFreshness();
+  f.calls[2].resolve(fresh(A, otherUnit));
+  await assert.rejects(badFreshUnit, (e: RequestError) => e.kind === 'invalid_response');
+
+  // Resposta atrasada de freshness após dispose (troca de empresa/unidade) é cancelada
+  const delayed = gw.unitFreshness();
+  gw.dispose();
+  f.calls[3].resolve(fresh(A, unit));
+  await assert.rejects(delayed, (e: RequestError) => e.kind === 'aborted');
+ } finally { f.restore(); }
+});

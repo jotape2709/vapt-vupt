@@ -355,6 +355,35 @@ test('operação real: autenticação, isolamento, permissões, estoque, histór
    assert.equal((await vera.get(stockA + '?q=AUR-001')).json().items[0].sku, 'AUR-001');
   });
 
+  await t.test('consulta leve de freshness acompanha movimentações e respeita empresa e unidade', async () => {
+   const freshUrl = a(`/units/${A.unitId}/freshness`);
+   // Consulta (viewer) tem stock.read e pode consultar freshness da própria empresa/unidade.
+   const r1 = await c.vera.get(freshUrl);
+   assert.equal(r1.statusCode, 200);
+   const f1 = r1.json();
+   assert.equal(f1.organizationId, A.organizationId);
+   assert.equal(f1.unitId, A.unitId);
+   assert.ok(typeof f1.revision === 'string' && f1.revision.length > 0);
+
+   // Outro tenant recebe 403; unidade de outra empresa recebe 404.
+   assert.equal((await c.bob.get(freshUrl)).statusCode, 403);
+   assert.equal((await c.vera.get(a(`/units/${B.unitId}/freshness`))).statusCode, 404);
+
+   // Uma movimentação confirmada muda imediatamente a revisão e expõe o novo latestEventId.
+   const prod = (await c.olga.get(stockA + '?q=AUR-001')).json().items[0];
+   const evId = randomUUID();
+   const moved = await c.olga.send('POST', movesA, {
+    eventId: evId, productId: prod.id, expectedVersion: prod.stockVersion, kind: 'receipt', quantity: 1, reason: 'Teste freshness'
+   });
+   assert.equal(moved.statusCode, 200);
+
+   const r2 = await c.vera.get(freshUrl);
+   assert.equal(r2.statusCode, 200);
+   const f2 = r2.json();
+   assert.notEqual(f2.revision, f1.revision);
+   assert.equal(f2.latestEventId, evId);
+  });
+
   await t.test('expiração, logout e invalidação de sessão', async () => {
    await admin.query("UPDATE sessions SET idle_expires_at=now() - interval '1 second' WHERE subject=$1", [people.mary.subject]);
    const expired = await c.mary.get('/api/me');
