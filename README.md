@@ -40,20 +40,23 @@ docker compose --profile tools run --rm seed
 
 O `compose.yaml` é **apenas para desenvolvimento** (HTTP, senhas de exemplo, Keycloak em modo dev).
 
-**Hospedagem em nuvem (proposta, não contratada):** a modalidade padrão proposta é o serviço hospedado e administrado pelo fornecedor, numa base multiempresa ([ADR 0001](docs/adr/0001-hospedagem-em-nuvem.md)). Os arquivos de instalação ficam em `deploy/cloud/`, separados do desenvolvimento, e foram ensaiados só em ambiente isolado (`bash deploy/cloud/test/drill.sh`). Veja [operação e continuidade](docs/cloud/OPERACAO.md), [custos](docs/cloud/CUSTOS.md) e [responsabilidades](docs/cloud/RESPONSABILIDADES.md). Não há instalação de produção.
+**Operação em intranet (prioridade para o primeiro piloto):** a loja executa Caddy (HTTPS por CA interna ou certificados pré-emitidos), aplicação, Keycloak em modo produção e PostgreSQL no servidor local, operando mesmo com a internet desligada ([ADR 0002](docs/adr/0002-piloto-em-intranet.md)). Os arquivos ficam em `deploy/intranet/`, compartilhando a imagem de produção, rotas de proxy, papéis de banco e realm de `deploy/cloud/`. Veja o guia executável em [docs/intranet/OPERACAO.md](docs/intranet/OPERACAO.md) e o ensaio repetível sem WAN (`bash deploy/intranet/test/drill.sh`).
+
+**Hospedagem em nuvem (modalidade opcional preservada, não contratada):** a alternativa hospedada multiempresa permanece documentada no histórico ([ADR 0001](docs/adr/0001-hospedagem-em-nuvem.md)), com arquivos em `deploy/cloud/`, ensaio isolado (`bash deploy/cloud/test/drill.sh`), [operação](docs/cloud/OPERACAO.md), [custos](docs/cloud/CUSTOS.md) e [responsabilidades](docs/cloud/RESPONSABILIDADES.md). Não há instalação comercial de produção em nenhuma das modalidades.
 
 ## Verificações
 
 ```bash
 npm run lint
 npm run build
-npm test                 # integração PostgreSQL só roda com TEST_ADMIN_DATABASE_URL (banco descartável)
-npm run test:browser     # demonstração e regressões visuais (Playwright)
-npm run test:e2e-real    # fluxo real contra o ambiente local, com reinício dos serviços
-bash scripts/compose-validate.sh   # instalação do Compose: readiness, OIDC, papéis, falhas explícitas
+npm test                           # integração PostgreSQL só roda com TEST_ADMIN_DATABASE_URL (banco descartável)
+npm run test:browser               # demonstração e regressões visuais (Playwright)
+npm run test:e2e-real              # fluxo real contra o ambiente local, com reinício dos serviços
+bash scripts/compose-validate.sh   # instalação do Compose dev: readiness, OIDC, papéis, falhas explícitas
+bash deploy/intranet/test/drill.sh # ensaio autônomo de intranet sem WAN (dois clientes virtuais, TLS estrito)
 ```
 
-Em ambientes com Chromium já instalado, defina `PLAYWRIGHT_CHROMIUM_PATH`. O workflow `.github/workflows/checks.yml` roda `npm ci`, audit, lint, build, migração, `npm test` com PostgreSQL efêmero e `test:browser`. O job `e2e-real` constrói o Compose de desenvolvimento do zero, valida a instalação (`scripts/compose-validate.sh`) e roda `test:e2e-real` com Keycloak, API e PostgreSQL reais. Resultados realmente executados ficam em [docs/VALIDATION.md](docs/VALIDATION.md) e [docs/PRODUCT-CYCLE-02.md](docs/PRODUCT-CYCLE-02.md).
+Em ambientes com Chromium já instalado, defina `PLAYWRIGHT_CHROMIUM_PATH`. O workflow `.github/workflows/checks.yml` roda `npm ci`, audit, lint, build, migração, `npm test` com PostgreSQL efêmero e `test:browser`. O job `e2e-real` constrói o Compose de desenvolvimento do zero, valida a instalação (`scripts/compose-validate.sh`) e roda `test:e2e-real` com Keycloak, API e PostgreSQL reais. Resultados realmente executados ficam em [docs/VALIDATION.md](docs/VALIDATION.md), [docs/PRODUCT-CYCLE-02.md](docs/PRODUCT-CYCLE-02.md) e [docs/INTRANET-ENTREGA-A.md](docs/INTRANET-ENTREGA-A.md).
 
 O build publica somente o `index.html` transformado, o código compilado e `public/`. Não sirva a raiz do repositório: `legacy/` contém o código acadêmico antigo, inseguro, mantido só como referência.
 
@@ -63,9 +66,10 @@ O build publica somente o `index.html` transformado, o código compilado e `publ
 - `apps/api`: Fastify como BFF. OIDC (`openid-client`), sessões, CSRF, rotas `/api/orgs/:orgId/...`, logotipos, serve o build do frontend no mesmo domínio. `admin-cli.ts` para provisionamento.
 - `packages/domain`: contratos Zod compartilhados (`contracts.ts`), matriz de permissões, modelos de segmento.
 - `db/migrations` e `db/grants`: SQL versionado (001 do ciclo anterior, intocado; 002 aditiva com migração dos dados) e grants mínimos do runtime.
-- `deploy/cloud`: instalação em nuvem (imagem de produção, Compose com Caddy/TLS, Keycloak `start`, PostgreSQL sem porta pública, backup cifrado, restauração, atualização e ensaio isolado).
-- `tests`: unidade, API, integração com PostgreSQL real e papel restrito, navegador (demo) e `tests/e2e-real` (fluxo real).
-- `docs`: [autenticação](docs/AUTH.md), [permissões](docs/AUTHORIZATION.md), [ambiente local](docs/LOCAL-DEV.md), [arquitetura](docs/ARCHITECTURE.md), [segurança](docs/SECURITY.md), [ciclo 02](docs/PRODUCT-CYCLE-02.md).
+- `deploy/intranet`: instalação prioritária do piloto em intranet (Compose sem WAN com `pull_policy: never`, Caddy com CA interna ou `certfiles`, empacotamento offline de imagens, preflight, instalação, verificação, provisionamento explícito e ensaio isolado com dois clientes virtuais).
+- `deploy/cloud`: imagem de produção compartilhada (`Dockerfile`), rotas de proxy, papéis do banco, realm do Keycloak e modalidade opcional em nuvem (ACME, backup cifrado, restauração, atualização e ensaio isolado).
+- `tests`: unidade, perfil de intranet, API, integração com PostgreSQL real e papel restrito, navegador (demo) e `tests/e2e-real` (fluxo real parametrizável para `localhost` ou LAN HTTPS).
+- `docs`: [intranet](docs/intranet/OPERACAO.md), [ADR 0002](docs/adr/0002-piloto-em-intranet.md), [autenticação](docs/AUTH.md), [permissões](docs/AUTHORIZATION.md), [ambiente local](docs/LOCAL-DEV.md), [arquitetura](docs/ARCHITECTURE.md), [segurança](docs/SECURITY.md), [ciclo 02](docs/PRODUCT-CYCLE-02.md).
 
 ## Segurança e dados
 
@@ -75,8 +79,8 @@ Tokens nunca chegam ao navegador; a sessão é um cookie opaco HttpOnly com hash
 
 - A–B: auditoria, contratos, nova identidade e demonstração (ciclos anteriores e ciclo 01).
 - C: **ciclo 02** entregou o fluxo real ponta a ponta. Pendentes: convites e gestão de membros na interface, várias unidades, quantidades fracionárias, back-channel logout, observabilidade.
-- D: hospedagem em nuvem administrada pelo fornecedor (preparada e ensaiada no ciclo 02, lote 3; não contratada). Depois: PWA, política offline, fila local; instalação em intranet ou dedicada como modalidades opcionais.
-- E: fornecedores, compras/cotações, POS, fiscal, rastreabilidade e inteligência com dados reais.
+- D (piloto em intranet): **entrega A** (perfil de intranet sem WAN, TLS confiável e ensaio com dois clientes virtuais); próximas etapas: **entrega B** (retomada durável após fechar aba e atualização automática entre telas abertas), **entrega C** (backup cifrado com fila offline e recuperação local) e **entrega D** (homologação física em loja). A modalidade em nuvem (`deploy/cloud/`, ADR 0001) segue preservada como opção futura.
+- E: fornecedores, compras/cotações, POS, fiscal, rastreabilidade e inteligência com dados reais. O aceite de estoque não aprova vendas, pagamentos ou emissão fiscal.
 
 Nenhum deploy público de produção deve ocorrer sem autorização do responsável.
 

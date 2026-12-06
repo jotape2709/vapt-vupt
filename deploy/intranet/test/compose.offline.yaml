@@ -1,0 +1,47 @@
+# SOMENTE ENSAIO OFFLINE DE INTRANET (deploy/intranet/test/drill.sh):
+# Usa a mesma pilha de deploy/intranet/compose.yaml, mas coloca TODOS os serviços em redes Docker
+# marcadas com `internal: true` (sem rota padrão de saída para a internet — ZERO WAN).
+#
+# Topologia do ensaio:
+#   - intranet_backend (internal: true): postgres, keycloak, app, migrate, admin e caddy
+#   - intranet_lan     (internal: true): somente caddy (com aliases DNS dos nomes da loja)
+#                                        e os contêineres clientes independentes (client-a, client-b)
+#
+# Os clientes da LAN não enxergam postgres, keycloak nem app diretamente; acessam apenas o Caddy
+# por HTTPS na porta 443 usando resolução DNS local na LAN.
+services:
+  caddy:
+    ports: !override []
+    networks:
+      intranet_backend:
+      intranet_lan:
+        aliases:
+          - ${VV_DRILL_APP_HOST:?}
+          - ${VV_DRILL_AUTH_HOST:?}
+
+  postgres:
+    networks:
+      - intranet_backend
+
+  keycloak:
+    ports: !override []
+    networks:
+      - intranet_backend
+
+  app:
+    networks:
+      - intranet_backend
+
+  migrate:
+    networks:
+      - intranet_backend
+
+  admin:
+    networks:
+      - intranet_backend
+
+networks:
+  intranet_backend:
+    internal: true
+  intranet_lan:
+    internal: true

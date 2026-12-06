@@ -184,6 +184,7 @@ export function RealApp() {
   footer={['Vapt-Vupt · piloto', 'Sessão no servidor; termina sozinha após inatividade.']}
   banner={<div className="demo-banner live-banner"><span>Dados desta empresa salvos no servidor. Unidade: {unit}.</span><span>Sua função: {roleLabels[ctx.role]}.</span></div>}
   orgSwitcher={orgSwitcher}
+  sidebarExtras={<button className="mobile-logout" onClick={() => void logout()}>Sair</button>}
   userStrip={<div className="user-strip"><span className="avatar mini" aria-hidden="true">{(me.user.name ?? '?').slice(0, 1)}</span><div>{me.user.name ?? 'Usuário'}<small>{roleLabels[ctx.role]} · <button className="link-button" onClick={() => void logout()}>Sair</button></small></div></div>}
  />;
 }
