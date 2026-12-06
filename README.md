@@ -56,7 +56,7 @@ bash scripts/compose-validate.sh   # instalação do Compose dev: readiness, OID
 bash deploy/intranet/test/drill.sh # ensaio autônomo de intranet sem WAN (dois clientes virtuais, TLS estrito)
 ```
 
-Em ambientes com Chromium já instalado, defina `PLAYWRIGHT_CHROMIUM_PATH`. O workflow `.github/workflows/checks.yml` roda `npm ci`, audit, lint, build, migração, `npm test` com PostgreSQL efêmero e `test:browser`. O job `e2e-real` constrói o Compose de desenvolvimento do zero, valida a instalação (`scripts/compose-validate.sh`) e roda `test:e2e-real` com Keycloak, API e PostgreSQL reais. Resultados realmente executados ficam em [docs/VALIDATION.md](docs/VALIDATION.md), [docs/PRODUCT-CYCLE-02.md](docs/PRODUCT-CYCLE-02.md) e [docs/INTRANET-ENTREGA-A.md](docs/INTRANET-ENTREGA-A.md).
+Em ambientes com Chromium já instalado, defina `PLAYWRIGHT_CHROMIUM_PATH`. O workflow `.github/workflows/checks.yml` roda `check` (`npm ci`, `npm audit --json`, lint, build, migração, `npm test` com PostgreSQL efêmero, compatibilidade da versão anterior e `test:browser`), `e2e-real` (Compose de desenvolvimento do zero, `scripts/compose-validate.sh` e `test:e2e-real`) e `intranet-offline` (preparação das imagens + validação do proxy de nuvem + `deploy/intranet/test/drill.sh` em modo `VV_OFFLINE_ONLY=1` com redes Docker `internal: true`, TLS estrito, dois clientes virtuais e reinício). Resultados realmente executados ficam em [docs/VALIDATION.md](docs/VALIDATION.md), [docs/PRODUCT-CYCLE-02.md](docs/PRODUCT-CYCLE-02.md) e [docs/INTRANET-ENTREGA-A.md](docs/INTRANET-ENTREGA-A.md).
 
 O build publica somente o `index.html` transformado, o código compilado e `public/`. Não sirva a raiz do repositório: `legacy/` contém o código acadêmico antigo, inseguro, mantido só como referência.
 

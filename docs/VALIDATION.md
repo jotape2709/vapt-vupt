@@ -4,13 +4,13 @@
 
 Base: `main` em `c06ad024f8a4e2366c0be9d80c1318bda9b40a5e` (PR #11 integrado), branch local `intranet/entrega-a`. Executado de fato em Linux (Node.js 22.23.5, Docker 29.10.0, Compose v5.8.0):
 
-- `npm ci`, `npm run lint`, `npm run build` (405,77 kB / 123,13 kB gzip) e `npm run build:server`: **passou**.
-- `npm run db:migrate` e `node --import tsx --test --test-concurrency=1 tests/*.test.ts` com PostgreSQL 17 descartável (`TEST_ADMIN_DATABASE_URL`): **52 aprovados**, 0 falhas, 0 ignorados (inclui `tests/intranet-profile.test.ts`).
+- `npm ci`, `npm audit --json` (**0 vulnerabilidades** após correção compatível de `minimatch` `11.0.10`, `glob` `14.0.7` e `cross-spawn` `7.1.2`, resolvendo a execução `47590793749`), `npm run lint`, `npm run build` (405,77 kB / 123,13 kB gzip) e `npm run build:server`: **passou**.
+- `npm run db:migrate` e `node --import tsx --test --test-concurrency=1 tests/*.test.ts` com PostgreSQL 17 descartável (`TEST_ADMIN_DATABASE_URL`): **53 aprovados**, 0 falhas, 0 ignorados (inclui `tests/intranet-profile.test.ts` validando intranet e preservação do perfil de nuvem).
 - `scripts/compat-previous.sh 93d11243e61df55880f0159d39d554e5f1219481`: **40/40 aprovados**.
 - `npm run test:browser` (Chrome local): **32/32 aprovados**.
 - Regressão dev `localhost` (`VV_COMPOSE_CLEAN=1 bash scripts/compose-validate.sh` + `npm run test:e2e-real`): **passou** (12 + 1 pós-reinício).
 - Empacotamento e carga offline (`ops/package-images.sh`, pacote 502 MB com SHA-256): **passou**.
-- Ensaio autônomo de intranet sem WAN (`VV_OFFLINE_ONLY=1 bash deploy/intranet/test/drill.sh`): **passou em 230 s** em redes Docker `internal: true`, `VV_PULL_POLICY=never`, controle negativo TLS sem CA, dois clientes virtuais independentes (`client-a` desktop 1440 px e `client-b` móvel 390 px, ambos sem `ignoreHTTPSErrors`), conflito de versão, idempotência/reconciliação, logout móvel corrigido, reinício preservando volumes (46 s) e logs sem segredos (842 linhas). Evidências em [docs/INTRANET-ENTREGA-A.md](INTRANET-ENTREGA-A.md) e [docs/review/intranet-a/](review/intranet-a/).
+- Ensaio autônomo de intranet sem WAN (`VV_OFFLINE_ONLY=1 bash deploy/intranet/test/drill.sh`, também adicionado ao job `intranet-offline` em `.github/workflows/checks.yml`): **passou em 230 s** em redes Docker `internal: true`, `VV_PULL_POLICY=never`, controle negativo TLS sem CA, dois clientes virtuais independentes (`client-a` desktop 1440 px e `client-b` móvel 390 px, ambos sem `ignoreHTTPSErrors`), conflito de versão, idempotência/reconciliação, logout móvel corrigido, reinício preservando volumes (46 s) e logs sem segredos (842 linhas). Evidências em [docs/INTRANET-ENTREGA-A.md](INTRANET-ENTREGA-A.md) e [docs/review/intranet-a/](review/intranet-a/).
 - **Não executado:** validação física em dispositivos reais (PC Windows, Android, iPhone/Safari) e rede/DNS/Wi-Fi da loja (sem acesso físico a esses aparelhos nesta VM); backup/restauração offline da intranet (Entrega C). O aceite de estoque não aprova vendas, pagamentos ou emissão fiscal.
 
 ## Ciclo 02, revisão do lote 3 — 2026-11-09

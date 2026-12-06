@@ -112,3 +112,33 @@ test('ops/preflight.sh da intranet recusa modelo vazio, senha dev-only, origem l
   rmSync(dir, { recursive: true, force: true });
  }
 });
+
+test('perfil de nuvem permanece íntegro e compatível (compose.yaml, preflight e assets compartilhados)', () => {
+ const cloud = join(repo, 'deploy/cloud');
+ const compose = readFileSync(join(cloud, 'compose.yaml'), 'utf8');
+ const example = readFileSync(join(cloud, '.env.example'), 'utf8');
+ assert.match(compose, /VV_ACME_EMAIL/);
+ assert.match(compose, /command:\s*\["start",\s*"--import-realm"\]/);
+ assert.match(example, /VV_ACME_EMAIL=REPLACE/);
+
+ const dir = mkdtempSync(join(tmpdir(), 'vv-cloud-test-'));
+ try {
+  const ex = join(dir, 'cloud-example.env');
+  copyFileSync(join(cloud, '.env.example'), ex);
+  chmodSync(ex, 0o600);
+  let out = '';
+  let ok = false;
+  try {
+   execFileSync('bash', [join(cloud, 'ops/preflight.sh')], { env: { ...process.env, VV_ENV_FILE: ex }, encoding: 'utf8', stdio: 'pipe' });
+   ok = true;
+  } catch (e) {
+   const err = e as { stdout?: string; stderr?: string };
+   out = (err.stdout ?? '') + (err.stderr ?? '');
+  }
+  assert.equal(ok, false);
+  assert.match(out, /valor de modelo/);
+  execFileSync('docker', ['compose', '--project-directory', cloud, '--env-file', ex, '-f', join(cloud, 'compose.yaml'), 'config', '-q'], { stdio: 'pipe' });
+ } finally {
+  rmSync(dir, { recursive: true, force: true });
+ }
+});

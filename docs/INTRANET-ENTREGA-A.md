@@ -31,12 +31,12 @@ Ambiente desta execução: Linux (Ubuntu 24.04), Node.js `v22.23.5`, npm `12.2.2
 
 | Verificação | Comando | Classificação | Resultado observado e evidência |
 |---|---|---|---|
-| Dependências reproduzíveis | `npm ci` | **Passou** | 275 pacotes instalados (aviso de `npm audit` pré-existente no lockfile: 2 vulnerabilidades em dependências de runtime e 1 em dev, não alterado neste lote) |
+| Dependências reproduzíveis e auditoria | `npm ci` e `npm audit --json` | **Passou** | 275 pacotes instalados; **0 vulnerabilidades** após correções transitivas compatíveis (`minimatch` → `11.0.10`, `glob` → `14.0.7`, `cross-spawn` → `7.1.2`) que resolveram a falha da execução `47590793749` mantendo a auditoria ativa |
 | Lint | `npm run lint` | **Passou** | 0 erros, 0 avisos |
 | Build cliente (`tsc` + Vite) | `npm run build` | **Passou** | `dist/assets/index-*.js` 405,77 kB (123,13 kB gzip), `dist/assets/index-*.css` 55,74 kB |
 | Build servidor (`esbuild`) | `npm run build:server` | **Passou** | `dist-server/api/{server,migrate,admin-cli}.js` gerados |
-| Sintaxe de scripts + Caddyfiles | `bash -n ...` e `caddy:2.11 caddy validate` | **Passou** | Todos os scripts válidos; `Caddyfile` (internal-ca) e `Caddyfile.certfiles` aprovados pelo Caddy 2.11, lendo `root.key` `chmod 600` |
-| Testes unitários + integração com PostgreSQL 17 descartável | `npm run db:migrate && node --import tsx --test --test-concurrency=1 tests/*.test.ts` (`TEST_ADMIN_DATABASE_URL` em `postgres:17` efêmero) | **Passou** | **52 aprovados**, 0 falhas, 0 ignorados (inclui 2 novos testes em `tests/intranet-profile.test.ts`, RLS e papel restrito `vv_app`) |
+| Sintaxe de scripts + Caddyfiles (intranet e nuvem) | `bash -n ...` e `caddy:2.11 caddy validate` | **Passou** | Todos os scripts válidos; `deploy/intranet/caddy/Caddyfile` (CA interna, `root.key` `chmod 600`), `Caddyfile.certfiles` e `deploy/cloud/caddy/Caddyfile` aprovados pelo Caddy 2.11 |
+| Testes unitários + integração com PostgreSQL 17 descartável | `npm run db:migrate && node --import tsx --test --test-concurrency=1 tests/*.test.ts` (`TEST_ADMIN_DATABASE_URL` em `postgres:17` efêmero) | **Passou** | **53 aprovados**, 0 falhas, 0 ignorados (inclui 3 testes em `tests/intranet-profile.test.ts` cobrindo intranet e preservação do perfil de nuvem, RLS e papel restrito `vv_app`) |
 | Compatibilidade da versão anterior sobre o schema | `bash scripts/compat-previous.sh 93d11243e61df55880f0159d39d554e5f1219481` (PostgreSQL 17 descartável) | **Passou** | **40/40 aprovados**, 0 falhas, 0 ignorados |
 | Navegador demo + responsividade | `PLAYWRIGHT_CHROMIUM_PATH=/usr/bin/google-chrome npm run test:browser` | **Passou** | **32/32 aprovados** (desktop e mobile) |
 | Modo dev `localhost` (Compose + E2E real + reinício) | `VV_COMPOSE_CLEAN=1 bash scripts/compose-validate.sh` + `npm run test:e2e-real` | **Passou** | `compose-validate.sh` aprovado; **12 aprovados** (`real-flow.spec.ts`) + **1 aprovado** (`after-restart.spec.ts`) |
