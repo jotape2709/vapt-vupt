@@ -13,12 +13,10 @@ export function passwordFor(user: string): string {
 }
 
 /**
- * Login OIDC real no Keycloak (Authorization Code + PKCE S256).
- * Nunca usa ignoreHTTPSErrors: em HTTPS exige confiança TLS efetiva no cliente.
+ * Login OIDC real no Keycloak (Authorization Code + PKCE S256) numa aba existente
+ * (mesmo perfil de navegador / computador compartilhado).
  */
-export async function signIn(browser: Browser, user: string, password = passwordFor(user), contextOptions?: BrowserContextOptions) {
- const context = await browser.newContext(contextOptions);
- const page = await context.newPage();
+export async function signInOnPage(page: Page, user: string, password = passwordFor(user)) {
  const first = await page.goto('/app');
  await page.getByRole('button', { name: 'Entrar com a conta da empresa' }).click();
  await page.waitForURL(u => u.href.startsWith(realmPrefix));
@@ -26,6 +24,17 @@ export async function signIn(browser: Browser, user: string, password = password
  await page.locator('#password').fill(password);
  await page.locator('#kc-login').click();
  await page.waitForURL(/\/app/);
+ return first;
+}
+
+/**
+ * Login OIDC real no Keycloak (Authorization Code + PKCE S256) em contexto limpo.
+ * Nunca usa ignoreHTTPSErrors: em HTTPS exige confiança TLS efetiva no cliente.
+ */
+export async function signIn(browser: Browser, user: string, password = passwordFor(user), contextOptions?: BrowserContextOptions) {
+ const context = await browser.newContext(contextOptions);
+ const page = await context.newPage();
+ const first = await signInOnPage(page, user, password);
  return { context, page, first };
 }
 

@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool } from 'pg';
-import { api, assertNoTokensInStorage, signIn } from './helpers';
+import { api, assertNoTokensInStorage, signIn, signInOnPage } from './helpers';
 
 /*
  * Fluxo real com Keycloak, API e PostgreSQL do ambiente local (docs/LOCAL-DEV.md), semeado por
@@ -230,6 +230,178 @@ test('10b. celular: operador consulta e abre o registro em 390 px sem rolagem ho
  await context.close();
 });
 
+test('10c. retomada após fechar a aba: entrada gravada com resposta perdida mostra comprovante sem duplicar', async ({ browser }) => {
+ const { context, page } = await signIn(browser, 'ana');
+ try {
+  await page.getByLabel('Selecionar empresa').selectOption({ label: 'Mercado Aurora · Proprietário' });
+  await expect(page.locator('.topbar')).toContainText('Mercado Aurora');
+  await page.getByRole('button', { name: /^Estoque/ }).click();
+  await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(product.sku);
+  const row = page.getByRole('row').filter({ hasText: product.sku });
+  await expect(row).toContainText('10 un');
+
+  // O servidor recebe e grava (+3 un -> 13 un), mas a resposta se perde antes de chegar ao navegador.
+  let sentPayload: Record<string, unknown> | null = null;
+  await page.route('**/units/*/movements', async route => {
+   if (route.request().method() !== 'POST') return route.continue();
+   sentPayload = JSON.parse(route.request().postData() ?? '{}');
+   await route.fetch();
+   await route.abort('connectionreset');
+  }, { times: 1 });
+
+  await row.getByRole('button', { name: `Registrar entrada de ${product.name}` }).click();
+  const move = page.getByRole('dialog', { name: 'Registrar movimentação' });
+  await move.getByLabel(/^Quantidade/).fill('3');
+  await move.getByLabel('Motivo', { exact: true }).fill('Entrada com aba fechada');
+  await move.getByRole('button', { name: 'Registrar entrada', exact: true }).click();
+
+  await expect(move.getByText('Não sabemos se a operação foi registrada.')).toBeVisible();
+  expect(sentPayload).not.toBeNull();
+  const eventId = String(sentPayload!.eventId);
+  await expect(move.locator('code')).toHaveText(eventId);
+  await assertNoTokensInStorage(page);
+
+  // Operadora fecha a aba sem clicar em Verificar e abre o sistema em uma nova aba.
+  await page.close();
+  const reopened = await context.newPage();
+  await reopened.goto('/app');
+  await expect(reopened.locator('.topbar')).toContainText('Mercado Aurora');
+
+  const recovery = reopened.getByRole('region', { name: 'Conferir movimentação' });
+  await expect(recovery).toBeVisible();
+  await expect(recovery.getByText('Comprovante de movimentação')).toBeVisible();
+  await expect(recovery).toContainText('Esta movimentação já foi gravada no servidor. O saldo não foi alterado de novo.');
+  await expect(recovery).toContainText('Saldo 10 → 13 un');
+  await expect(recovery).toContainText('Ana Proprietária');
+  await expect(recovery.locator('code')).toHaveText(eventId);
+  await shot(reopened, '10c-ana-reopen-comprovante');
+  await reopened.setViewportSize({ width: 390, height: 844 });
+  expect(await reopened.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  await reopened.setViewportSize({ width: 1280, height: 720 });
+
+  await recovery.getByRole('button', { name: 'Fechar comprovante' }).click();
+  await expect(recovery).toHaveCount(0);
+  const pendingLeft = await reopened.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('vv.pending_move.')));
+  expect(pendingLeft).toEqual([]);
+
+  await reopened.getByRole('button', { name: /^Estoque/ }).click();
+  await reopened.getByRole('searchbox', { name: 'Buscar produto' }).fill(product.sku);
+  await expect(reopened.getByRole('row').filter({ hasText: product.sku })).toContainText('13 un');
+  await assertNoTokensInStorage(reopened);
+ } finally {
+  await context.close();
+ }
+});
+
+test('10d. pendente de conferência (404), isolamento em computador compartilhado e reenvio sem duplicar saldo', async ({ browser }) => {
+ const { context, page } = await signIn(browser, 'ana');
+ try {
+  await expect(page.locator('.topbar')).toContainText('Mercado Aurora');
+  await page.getByRole('button', { name: /^Estoque/ }).click();
+  await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(product.sku);
+  const row = page.getByRole('row').filter({ hasText: product.sku });
+  await expect(row).toContainText('13 un');
+
+  // A requisição falha ANTES de chegar ao servidor: nenhum registro no banco ainda.
+  let firstPayload: Record<string, unknown> | null = null;
+  await page.route('**/units/*/movements', async route => {
+   if (route.request().method() !== 'POST') return route.continue();
+   firstPayload = JSON.parse(route.request().postData() ?? '{}');
+   await route.abort('failed');
+  }, { times: 1 });
+
+  await row.getByRole('button', { name: `Registrar entrada de ${product.name}` }).click();
+  const move = page.getByRole('dialog', { name: 'Registrar movimentação' });
+  await move.getByLabel(/^Quantidade/).fill('4');
+  await move.getByLabel('Motivo', { exact: true }).fill('Reenvio sem duplicar');
+  await move.getByRole('button', { name: 'Registrar entrada', exact: true }).click();
+  await expect(move.getByText('Não sabemos se a operação foi registrada.')).toBeVisible();
+  expect(firstPayload).not.toBeNull();
+  const eventId = String(firstPayload!.eventId);
+  await expect(move.locator('code')).toHaveText(eventId);
+
+  // Recarrega a página: servidor devolve 404 e a tela mantém como Pendente de conferência.
+  await page.reload();
+  const recovery = page.getByRole('region', { name: 'Conferir movimentação' });
+  await expect(recovery).toBeVisible();
+  await expect(recovery).toContainText('Pendente de conferência: esta movimentação ainda não aparece no servidor.');
+  await expect(recovery.locator('code')).toHaveText(eventId);
+  await expect(recovery.getByRole('button', { name: 'Conferir movimentação' })).toBeVisible();
+  await expect(recovery.getByRole('button', { name: 'Reenviar o mesmo registro' })).toBeVisible();
+  await shot(page, '10d-ana-pending-404');
+
+  // Impede iniciar outra movimentação enquanto a pendência da unidade não foi resolvida.
+  await page.getByRole('button', { name: 'Registrar movimentação', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Registrar movimentação' })).toHaveCount(0);
+  await expect(page.getByRole('alert').filter({ hasText: 'Há uma movimentação pendente de conferência nesta unidade.' })).toBeVisible();
+
+  // Isolamento por empresa: ao trocar para a Adega Vértice, a pendência do Mercado Aurora não aparece.
+  await page.getByLabel('Selecionar empresa').selectOption({ label: 'Adega Vértice · Consulta' });
+  await expect(page.locator('.topbar')).toContainText('Adega Vértice');
+  await expect(page.getByRole('region', { name: 'Conferir movimentação' })).toHaveCount(0);
+  await page.getByLabel('Selecionar empresa').selectOption({ label: 'Mercado Aurora · Proprietário' });
+  await expect(recovery).toContainText('Pendente de conferência: esta movimentação ainda não aparece no servidor.');
+
+  // Computador compartilhado: Ana sai e Bruno entra no MESMO navegador (mesmo localStorage).
+  await page.getByRole('button', { name: 'Sair' }).click();
+  await page.waitForURL(/\/app\?signed_out=1/);
+  await signInOnPage(page, 'bruno');
+  await expect(page.locator('.topbar')).toContainText('Mercado Aurora');
+  await expect(page.getByRole('region', { name: 'Conferir movimentação' })).toHaveCount(0);
+  await assertNoTokensInStorage(page);
+  await page.getByRole('button', { name: 'Sair' }).click();
+  await page.waitForURL(/\/app\?signed_out=1/);
+
+  // Ana entra novamente no mesmo navegador: recupera a pendência com o mesmo eventId e conteúdo original.
+  await signInOnPage(page, 'ana');
+  await expect(page.locator('.topbar')).toContainText('Mercado Aurora');
+  await expect(recovery).toBeVisible();
+  await expect(recovery).toContainText('Pendente de conferência: esta movimentação ainda não aparece no servidor.');
+  await expect(recovery.locator('code')).toHaveText(eventId);
+
+  // Reenvio 1: chega ao servidor (+4 un -> 17 un), mas a resposta se perde de novo.
+  // Reenvio 2: envia o MESMO eventId e conteúdo original; o servidor devolve replayed=true sem duplicar saldo.
+  const resentPayloads: Record<string, unknown>[] = [];
+  let resendCalls = 0;
+  await page.route('**/units/*/movements', async route => {
+   if (route.request().method() !== 'POST') return route.continue();
+   resendCalls++;
+   resentPayloads.push(JSON.parse(route.request().postData() ?? '{}'));
+   if (resendCalls === 1) {
+    await route.fetch();
+    await route.abort('connectionreset');
+    return;
+   }
+   await route.continue();
+  });
+
+  await recovery.getByRole('button', { name: 'Reenviar o mesmo registro' }).click();
+  await expect(recovery).toContainText('Sem conexão com o servidor.');
+  await expect(recovery).toContainText('Pendente de conferência: esta movimentação ainda não aparece no servidor.');
+  await expect(recovery.locator('code')).toHaveText(eventId);
+
+  await recovery.getByRole('button', { name: 'Reenviar o mesmo registro' }).click();
+  await expect(recovery.getByText('Comprovante de movimentação')).toBeVisible();
+  await expect(recovery).toContainText('Esta movimentação já foi gravada no servidor. O saldo não foi alterado de novo.');
+  await expect(recovery).toContainText('Saldo 13 → 17 un');
+  await expect(recovery.locator('code')).toHaveText(eventId);
+
+  expect(resentPayloads.length).toBe(2);
+  expect(resentPayloads[0]).toEqual(firstPayload);
+  expect(resentPayloads[1]).toEqual(firstPayload);
+
+  // Confirma saldo final único (17 un, não 21 un) e exatamente 1 registro para este eventId no servidor.
+  await page.getByRole('button', { name: /^Estoque/ }).click();
+  await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(product.sku);
+  await expect(page.getByRole('row').filter({ hasText: product.sku })).toContainText('17 un');
+  const hist = (await api(page, 'GET', `/api/orgs/${ids.aurora}/units/${ids.auroraUnit}/movements?productId=${ids.productId}`)).body.items;
+  expect(hist.length).toBe(7);
+  expect(hist.filter((m: { eventId: string }) => m.eventId === eventId).length).toBe(1);
+ } finally {
+  await context.close();
+ }
+});
+
 test('11. sessão expirada descarta os dados; logout encerra no servidor e no provedor', async () => {
  const adminUrl = process.env.E2E_ADMIN_DATABASE_URL;
  if (adminUrl) {
@@ -249,6 +421,6 @@ test('11. sessão expirada descarta os dados; logout encerra no servidor e no pr
  await ana.getByRole('button', { name: 'Entrar com a conta da empresa' }).click();
  await expect(ana.locator('#password')).toBeVisible();
 
- const balance = 10;
- writeFileSync(stateFile, JSON.stringify({ sku: product.sku, name: product.name, balance, aurora: ids.aurora, unit: ids.auroraUnit }));
+ const balance = 17;
+ writeFileSync(stateFile, JSON.stringify({ sku: product.sku, name: product.name, balance, expectedMovements: 7, aurora: ids.aurora, unit: ids.auroraUnit }));
 });

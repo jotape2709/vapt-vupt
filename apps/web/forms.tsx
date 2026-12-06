@@ -3,6 +3,7 @@ import { ProductSchema } from '../../packages/domain';
 import type { MovementCreate, MovementRecord, MovementResult, ProductCreate, StockItem, StockPage, StockQuery } from '../../packages/domain/contracts';
 import { Field, fieldProps, Icon } from './components';
 import { RequestError, isAbort } from './data/http';
+import { createPendingMovement, type PendingMovement } from './data/pendingMovement';
 import { formatQuantity, kindLabel, reasonSuggestions, type MovementKind } from './inventory';
 
 type Errors<K extends string> = Partial<Record<K, string>>;
@@ -23,17 +24,21 @@ type Phase =
  | { name: 'not-recorded' };
 
 /**
- * Registro de entrada/saída. O identificador do evento nasce com o formulário e é reutilizado
- * em qualquer reenvio do MESMO conteúdo: repetir nunca movimenta o estoque duas vezes.
+ * Registro de entrada/saída. O identificador do evento nasce com o formulário, é gravado antes do envio
+ * (para recuperação após fechar a aba, recarregar ou entrar de novo) e é reutilizado em qualquer reenvio
+ * do MESMO conteúdo: repetir nunca movimenta o estoque duas vezes.
  * Um novo identificador só é criado depois de uma resposta definitiva (conflito ou recusa).
  */
-export function MovementForm({ searchProducts, initialProduct, initialKind = 'receipt', submit, verify, onConfirmed, createProduct, canCreateProduct, live }: {
+export function MovementForm({ searchProducts, initialProduct, initialKind = 'receipt', submit, verify, onConfirmed, onBeforeSubmit, onAttemptStatus, onAttemptResolved, createProduct, canCreateProduct, live }: {
  searchProducts: (q: StockQuery, signal?: AbortSignal) => Promise<StockPage>;
  initialProduct?: StockItem;
  initialKind?: MovementKind;
  submit: (m: MovementCreate) => Promise<MovementResult>;
  verify: (eventId: string) => Promise<MovementRecord | null>;
  onConfirmed: (movement: MovementRecord, replayed: boolean) => void;
+ onBeforeSubmit?: (attempt: PendingMovement) => void;
+ onAttemptStatus?: (eventId: string, status: PendingMovement['status']) => void;
+ onAttemptResolved?: (eventId: string) => void;
  createProduct: () => void;
  canCreateProduct: boolean;
  live: boolean;
@@ -98,20 +103,41 @@ export function MovementForm({ searchProducts, initialProduct, initialKind = 're
   setOptions(list => list.map(p => (p.id === productId ? { ...p, ...patch } : p)));
 
  const send = async () => {
+  if (!product) return;
+  const isResend = phase.name === 'not-recorded';
+  const currentPayload = payload();
+  onBeforeSubmit?.(createPendingMovement({
+   payload: currentPayload,
+   productName: product.name,
+   productSku: product.sku,
+   measure: product.unit
+  }));
   setPhase({ name: 'sending' });
   try {
-   const result = await submit(payload());
+   const result = await submit(currentPayload);
+   onAttemptResolved?.(currentPayload.eventId);
    onConfirmed(result.movement, result.replayed);
   } catch (e) {
    if (isAbort(e)) return;
    const err = e instanceof RequestError ? e : new RequestError('network', 'Falha inesperada.');
-   if (err.outcomeUnknown) { setPhase({ name: 'unknown', detail: err.message }); return; }
+   if (err.outcomeUnknown) {
+    onAttemptStatus?.(currentPayload.eventId, 'unknown');
+    setPhase({ name: 'unknown', detail: err.message });
+    return;
+   }
+   if (err.kind === 'unauthenticated' || err.kind === 'session_expired') {
+    if (!isResend) onAttemptResolved?.(currentPayload.eventId);
+    setPhase({ name: 'editing' });
+    setEventId(crypto.randomUUID());
+    setErrors({ form: 'Sua sessão terminou. Entre novamente; o formulário não foi enviado.' });
+    return;
+   }
+   onAttemptResolved?.(currentPayload.eventId);
    setPhase({ name: 'editing' });
    setEventId(crypto.randomUUID());
    if (err.body?.current) updateProduct(err.body.current);
    if (err.kind === 'version_conflict') setErrors({ form: `${err.message} Saldo atual: ${formatQuantity(err.body?.current?.quantity ?? 0)} ${product?.unit ?? ''}. Revise a quantidade e confirme de novo.` });
    else if (err.kind === 'insufficient_balance') { setErrors({ quantity: err.message }); focusFirstError(formRef.current); }
-   else if (err.kind === 'unauthenticated' || err.kind === 'session_expired') setErrors({ form: 'Sua sessão terminou. Entre novamente; o formulário não foi enviado.' });
    else setErrors({ form: err.message });
   }
  };
@@ -129,8 +155,13 @@ export function MovementForm({ searchProducts, initialProduct, initialKind = 're
   setPhase({ name: 'checking' });
   try {
    const record = await verify(eventId);
-   if (record) onConfirmed(record, true);
-   else setPhase({ name: 'not-recorded' });
+   if (record) {
+    onAttemptResolved?.(eventId);
+    onConfirmed(record, true);
+   } else {
+    onAttemptStatus?.(eventId, 'not-recorded');
+    setPhase({ name: 'not-recorded' });
+   }
   } catch (e) {
    if (!isAbort(e)) setPhase({ name: 'unknown', detail: e instanceof Error ? e.message : 'Falha ao verificar.' });
   }
@@ -185,17 +216,18 @@ export function MovementForm({ searchProducts, initialProduct, initialKind = 're
   {(phase.name === 'unknown' || phase.name === 'checking') && <div className="outcome-unknown" role="alert">
    <strong>Não sabemos se a operação foi registrada.</strong>
    <p>{phase.name === 'unknown' ? phase.detail + ' ' : ''}Antes de tentar de novo, verifique pelo identificador. Reenviar o mesmo registro não duplica o estoque.</p>
-   <small>Identificador: <code>{eventId.slice(0, 8)}</code></small>
+   <small>Identificador: <code>{eventId}</code></small>
    <div className="confirm-actions">
     <button type="button" className="primary" onClick={check} disabled={phase.name === 'checking'} data-autofocus>{phase.name === 'checking' ? 'Verificando…' : 'Verificar registro'}</button>
    </div>
   </div>}
   {phase.name === 'not-recorded' && <div className="outcome-unknown" role="alert">
-   <strong>A operação não foi registrada.</strong>
-   <p>O servidor não tem nenhum registro com este identificador. Você pode reenviar exatamente o mesmo conteúdo com segurança, ou descartar e revisar.</p>
+   <strong>Pendente de conferência: esta movimentação ainda não aparece no servidor.</strong>
+   <p>Ela pode ainda estar em trânsito ou não ter chegado ao servidor. Confira novamente ou reenvie exatamente o mesmo registro sem duplicar o saldo.</p>
+   <small>Identificador: <code>{eventId}</code></small>
    <div className="confirm-actions">
     <button type="button" className="primary" onClick={() => void send()}>Reenviar o mesmo registro</button>
-    <button type="button" onClick={() => { setPhase({ name: 'editing' }); setEventId(crypto.randomUUID()); }}>Descartar e revisar</button>
+    <button type="button" onClick={check}>Verificar registro</button>
    </div>
   </div>}
 
