@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { UnitFreshness } from '../packages/domain/contracts';
 import { LiveSyncController, type SyncStatus } from '../apps/web/data/liveSync';
+import { canRunSilentRefresh } from '../apps/web/data/hooks';
 import { RequestError } from '../apps/web/data/http';
 
 const ORG = '30000000-0000-4000-8000-00000000000a';
@@ -182,4 +183,23 @@ test('dispose cancela consulta atrasada e 401 encerra sincronização', async ()
  await wait(60);
  assert.equal(calls401, 1);
  assert.deepEqual(statuses401, []);
+});
+
+test('revalidação silenciosa recebida durante carregamento ou paginação fica pendente até terminar', () => {
+ // Mesmo valor já aplicado: não roda
+ assert.equal(canRunSilentRefresh(0, 0, { sameKey: true, loading: false, loadingMore: false }), false);
+ assert.equal(canRunSilentRefresh(2, 2, { sameKey: true, loading: false, loadingMore: false }), false);
+
+ // Atualização (1) chega durante carregamento inicial (loading=true): aguarda sem descartar
+ assert.equal(canRunSilentRefresh(1, 0, { sameKey: true, loading: true, loadingMore: false }), false);
+ // Assim que loading termina, roda imediatamente sem precisar de outro incremento
+ assert.equal(canRunSilentRefresh(1, 0, { sameKey: true, loading: false, loadingMore: false }), true);
+
+ // Atualização (2) chega durante paginação (loadingMore=true): aguarda sem descartar
+ assert.equal(canRunSilentRefresh(2, 1, { sameKey: true, loading: false, loadingMore: true }), false);
+ // Assim que a página adicional termina, roda imediatamente
+ assert.equal(canRunSilentRefresh(2, 1, { sameKey: true, loading: false, loadingMore: false }), true);
+
+ // Chave diferente (troca de filtro/busca ainda em transição): aguarda estabilizar
+ assert.equal(canRunSilentRefresh(2, 1, { sameKey: false, loading: false, loadingMore: false }), false);
 });
