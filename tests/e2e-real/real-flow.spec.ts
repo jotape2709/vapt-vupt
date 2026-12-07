@@ -241,6 +241,148 @@ test('8b. atualização automática em segunda tela aberta (<=5s sem F5), preser
  await expect(brunoSearch).toHaveValue(product.sku);
 });
 
+test('8c. atualização recebida durante paginação é aplicada ao concluir, sem F5 e sem outro lançamento', async () => {
+ // Cria 50 itens auxiliares + 1 item alvo (ZZZ...) na página 2 (> 50 produtos por página).
+ const zzzName = `ZZZ Produto Paginado ${run}`;
+ const zzzSku = `ZZZ-${run}`;
+ const fillerIds: string[] = [];
+ const adminUrl = process.env.E2E_ADMIN_DATABASE_URL;
+ if (adminUrl) {
+  const pool = new Pool({ connectionString: adminUrl, max: 1 });
+  const db = await pool.connect();
+  try {
+   await db.query('BEGIN');
+   await db.query("SELECT set_config('app.org_id', $1, true)", [ids.aurora]);
+   for (let i = 1; i <= 50; i++) {
+    const n = String(i).padStart(2, '0');
+    const id = crypto.randomUUID();
+    await db.query(
+     'INSERT INTO products(organization_id, id, name, sku, unit, minimum, quantity, category) VALUES($1,$2,$3,$4,$5,$6,0,$7)',
+     [ids.aurora, id, `Item Paginação ${run} ${n}`, `PAG-${run}-${n}`, 'un', 0, 'Paginação']
+    );
+    await db.query(
+     'INSERT INTO stock_levels(organization_id, unit_id, product_id) VALUES($1,$2,$3)',
+     [ids.aurora, ids.auroraUnit, id]
+    );
+    fillerIds.push(id);
+   }
+   await db.query('COMMIT');
+  } finally {
+   db.release();
+   await pool.end();
+  }
+ } else {
+  for (let i = 1; i <= 50; i++) {
+   const n = String(i).padStart(2, '0');
+   const created = await api(ana, 'POST', `/api/orgs/${ids.aurora}/products`, {
+    id: crypto.randomUUID(), name: `Item Paginação ${run} ${n}`, sku: `PAG-${run}-${n}`, unit: 'un', minimum: 0, category: 'Paginação'
+   });
+   expect(created.status).toBe(201);
+   fillerIds.push(created.body.id);
+  }
+ }
+ const zzzCreated = await api(ana, 'POST', `/api/orgs/${ids.aurora}/products`, {
+  id: crypto.randomUUID(), name: zzzName, sku: zzzSku, unit: 'un', minimum: 0, category: 'Paginação'
+ });
+ expect(zzzCreated.status).toBe(201);
+ const zzzId: string = zzzCreated.body.id;
+
+ // Sessão 2 (Bruno) mostra a página 1 (50 produtos) com o botão "Carregar mais produtos" visível.
+ await bruno.getByRole('button', { name: /^Estoque/ }).click();
+ const brunoSearch = bruno.getByRole('searchbox', { name: 'Buscar produto' });
+ await brunoSearch.fill('');
+ await bruno.getByRole('button', { name: /^Todos/ }).click();
+ const loadMoreBtn = bruno.getByRole('button', { name: 'Carregar mais produtos' });
+ await expect(loadMoreBtn).toBeVisible({ timeout: 5_000 });
+ await expect(bruno.getByRole('row').filter({ hasText: zzzSku })).toHaveCount(0);
+
+ // Intercepta a paginação de Bruno: captura a página 2 ainda com 0 un e segura a resposta em voo
+ // até que Ana conclua UMA única entrada (+9 un) e o freshness de Bruno já tenha visto o novo evento.
+ let page2InFlightResolve!: () => void;
+ const page2InFlight = new Promise<void>(r => { page2InFlightResolve = r; });
+ let releasePage2Resolve!: () => void;
+ const releasePage2 = new Promise<void>(r => { releasePage2Resolve = r; });
+ let freshnessSeenResolve!: () => void;
+ const freshnessSeen = new Promise<void>(r => { freshnessSeenResolve = r; });
+ let singleEventId: string | null = null;
+ const observedEventIds = new Set<string>();
+
+ let interceptedPage2 = false;
+ await bruno.route('**/units/*/stock*', async route => {
+  if (interceptedPage2 || !route.request().url().includes('cursor=')) return route.continue();
+  interceptedPage2 = true;
+  const stalePage2 = await route.fetch();
+  page2InFlightResolve();
+  await releasePage2;
+  await route.fulfill({ response: stalePage2 });
+ });
+
+ await bruno.route('**/units/*/freshness*', async route => {
+  const res = await route.fetch();
+  const body = await res.json().catch(() => null) as { latestEventId?: string | null } | null;
+  await route.fulfill({ response: res });
+  if (body?.latestEventId) {
+   observedEventIds.add(body.latestEventId);
+   if (singleEventId && observedEventIds.has(singleEventId)) freshnessSeenResolve();
+  }
+ });
+
+ try {
+  // Bruno inicia a paginação (loadingMore = true)
+  await loadMoreBtn.click();
+  await page2InFlight;
+  await expect(bruno.getByRole('button', { name: 'Carregando…' })).toBeVisible();
+
+  // Enquanto Bruno pagina, Ana registra UMA única entrada (+9 un) no item da página 2
+  let postedEventId: string | null = null;
+  await ana.route('**/units/*/movements', async route => {
+   if (!postedEventId && route.request().method() === 'POST') {
+    postedEventId = JSON.parse(route.request().postData() ?? '{}').eventId ?? null;
+   }
+   await route.continue();
+  });
+
+  await ana.getByRole('button', { name: /^Estoque/ }).click();
+  await ana.getByRole('searchbox', { name: 'Buscar produto' }).fill(zzzSku);
+  const anaZzzRow = ana.getByRole('row').filter({ hasText: zzzSku });
+  await expect(anaZzzRow).toContainText('0 un');
+  await anaZzzRow.getByRole('button', { name: `Registrar entrada de ${zzzName}` }).click();
+  const move = ana.getByRole('dialog', { name: 'Registrar movimentação' });
+  await move.getByLabel(/^Quantidade/).fill('9');
+  await move.getByLabel('Motivo', { exact: true }).fill('Entrada única durante paginação');
+  await move.getByRole('button', { name: 'Registrar entrada', exact: true }).click();
+  await expect(ana.getByRole('status').filter({ hasText: 'Entrada confirmada pelo servidor' })).toContainText('Saldo 0 → 9 un.');
+  await ana.unroute('**/units/*/movements');
+  expect(postedEventId).toBeTruthy();
+  singleEventId = postedEventId;
+  if (observedEventIds.has(singleEventId!)) freshnessSeenResolve();
+
+  // Garante que a revisão nova chegou em Bruno ANTES de a página 2 terminar (ainda em loadingMore=true)
+  await Promise.race([
+   freshnessSeen,
+   new Promise((_, reject) => setTimeout(() => reject(new Error('freshness de Bruno não recebeu o novo evento durante loadMore')), 8_000))
+  ]);
+  await expect(bruno.getByRole('button', { name: 'Carregando…' })).toBeVisible();
+  await bruno.waitForTimeout(200);
+
+  // Solta a resposta atrasada da página 2 (com 0 un): usePaged deve aplicar a revalidação pendente
+  // imediatamente ao concluir a paginação, sem F5 e sem precisar de outro lançamento!
+  releasePage2Resolve();
+  const brunoZzzRow = bruno.getByRole('row').filter({ hasText: zzzSku });
+  await expect(brunoZzzRow).toContainText('9 un', { timeout: 5_000 });
+  expect(await bruno.locator('tbody tr').count()).toBeGreaterThan(50);
+
+  // Confirma no servidor que houve exatamente 1 única movimentação neste produto
+  const zzzHist = (await api(ana, 'GET', `/api/orgs/${ids.aurora}/units/${ids.auroraUnit}/movements?productId=${zzzId}`)).body.items;
+  expect(zzzHist.length).toBe(1);
+  expect(zzzHist[0].eventId).toBe(singleEventId);
+  console.log(`  ✓ Atualização durante paginação sem F5 (dev e2e-real): página 2 exibiu 9 un após 1 única movimentação (${fillerIds.length + 1} itens paginados)`);
+ } finally {
+  releasePage2Resolve();
+  await bruno.unrouteAll({ behavior: 'ignoreErrors' });
+ }
+});
+
 test('9. troca de empresa descarta respostas atrasadas da empresa anterior', async () => {
  await ana.route(`**/api/orgs/${ids.aurora}/units/*/stock*`, async route => { await new Promise(r => setTimeout(r, 2500)); await route.continue().catch(() => undefined); });
  await ana.route(`**/api/orgs/${ids.aurora}/units/*/freshness*`, async route => { await new Promise(r => setTimeout(r, 2500)); await route.continue().catch(() => undefined); });

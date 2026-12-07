@@ -193,6 +193,50 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
    // Aguarda Cliente B comprovar a atualização automática (<= 5 s sem F5) e a reconexão
    await waitForFile(join(syncDir, 'client-b-live-verified.flag'), 120_000, 50);
 
+   // 4c. Atualização recebida durante paginação (loadMore): cria > 50 itens para gerar página 2,
+   // aguarda Cliente B iniciar a paginação e confirma UMA única entrada (+7 un) no item da página 2.
+   const zzzName = `ZZZ Paginado ${run}`;
+   const zzzSku = `ZZZ-${run}`;
+   for (let i = 1; i <= 50; i++) {
+    const n = String(i).padStart(2, '0');
+    const created = await api(page, 'POST', `/api/orgs/${org.id}/products`, {
+     id: crypto.randomUUID(), name: `Item Paginação ${run} ${n}`, sku: `PAG-${run}-${n}`, unit: 'un', minimum: 0, category: 'Paginação'
+    });
+    expect(created.status).toBe(201);
+   }
+   const zzzCreated = await api(page, 'POST', `/api/orgs/${org.id}/products`, {
+    id: crypto.randomUUID(), name: zzzName, sku: zzzSku, unit: 'un', minimum: 0, category: 'Paginação'
+   });
+   expect(zzzCreated.status).toBe(201);
+   const zzzId: string = zzzCreated.body.id;
+   writeFileSync(join(syncDir, 'pagination-ready.json'), JSON.stringify({ zzzId, zzzName, zzzSku }));
+
+   await waitForFile(join(syncDir, 'client-b-paginating.flag'), 120_000, 25);
+   let singleEventId: string | null = null;
+   await page.route('**/units/*/movements', async route => {
+    if (!singleEventId && route.request().method() === 'POST') {
+     singleEventId = JSON.parse(route.request().postData() ?? '{}').eventId ?? null;
+    }
+    await route.continue();
+   });
+
+   await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(zzzSku);
+   const zzzRowA = page.getByRole('row').filter({ hasText: zzzSku });
+   await expect(zzzRowA).toContainText('0 un');
+   await zzzRowA.getByRole('button', { name: `Registrar entrada de ${zzzName}` }).click();
+   const singleMoveDialog = page.getByRole('dialog', { name: 'Registrar movimentação' });
+   await singleMoveDialog.getByLabel(/^Quantidade/).fill('7');
+   await singleMoveDialog.getByLabel('Motivo', { exact: true }).fill('Entrada única durante paginação LAN');
+   await singleMoveDialog.getByRole('button', { name: 'Registrar entrada', exact: true }).click();
+   await expect(page.getByRole('status').filter({ hasText: 'Entrada confirmada pelo servidor' })).toContainText('Saldo 0 → 7 un.');
+   await page.unroute('**/units/*/movements');
+   expect(singleEventId).toBeTruthy();
+   writeFileSync(join(syncDir, 'client-a-single-move.json'), JSON.stringify({ eventId: singleEventId }));
+
+   await waitForFile(join(syncDir, 'client-b-pagination-verified.flag'), 120_000, 50);
+   await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(product.sku);
+   await expect(row).toContainText('21 un');
+
    // 5. Conflito de versão entre Cliente A e Cliente B (dois contêineres distintos na LAN)
    // Cliente A abre o diálogo segurando a versão com saldo 21 un.
    await row.getByRole('button', { name: `Registrar saída de ${product.name}` }).click();
@@ -446,6 +490,77 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
    await expect(page.locator('.sync-banner')).toHaveCount(0, { timeout: 5_000 });
    await expect(page.locator('.workspace')).toHaveAttribute('data-sync-status', 'synced');
    writeFileSync(join(syncDir, 'client-b-live-verified.flag'), 'done');
+
+   // Entrega B (revalidação durante paginação): carrega página 2 enquanto Cliente A confirma UMA única entrada (+7 un)
+   const pagFile = join(syncDir, 'pagination-ready.json');
+   await waitForFile(pagFile, 120_000, 50);
+   const { zzzId, zzzSku } = JSON.parse(readFileSync(pagFile, 'utf8')) as { zzzId: string; zzzName: string; zzzSku: string };
+   await searchBox.fill('');
+   await page.getByRole('button', { name: /^Todos/ }).click();
+   const loadMoreBtn = page.getByRole('button', { name: 'Carregar mais produtos' });
+   await expect(loadMoreBtn).toBeVisible({ timeout: 5_000 });
+   await expect(page.getByRole('row').filter({ hasText: zzzSku })).toHaveCount(0);
+
+   let releasePage2Resolve!: () => void;
+   const releasePage2 = new Promise<void>(r => { releasePage2Resolve = r; });
+   let freshnessSeenResolve!: () => void;
+   const freshnessSeen = new Promise<void>(r => { freshnessSeenResolve = r; });
+   let expectedSingleEventId: string | null = null;
+   const observedEventIds = new Set<string>();
+   let interceptedPage2 = false;
+
+   await page.route('**/units/*/stock*', async route => {
+    if (interceptedPage2 || !route.request().url().includes('cursor=')) return route.continue();
+    interceptedPage2 = true;
+    const stalePage2 = await route.fetch();
+    writeFileSync(join(syncDir, 'client-b-paginating.flag'), 'in-flight');
+    await releasePage2;
+    await route.fulfill({ response: stalePage2 });
+   });
+
+   await page.route('**/units/*/freshness*', async route => {
+    const res = await route.fetch();
+    const body = await res.json().catch(() => null) as { latestEventId?: string | null } | null;
+    await route.fulfill({ response: res });
+    if (body?.latestEventId) {
+     observedEventIds.add(body.latestEventId);
+     if (expectedSingleEventId && observedEventIds.has(expectedSingleEventId)) freshnessSeenResolve();
+    }
+   });
+
+   try {
+    await loadMoreBtn.click();
+    await expect(page.getByRole('button', { name: 'Carregando…' })).toBeVisible();
+    await waitForFile(join(syncDir, 'client-a-single-move.json'), 120_000, 25);
+    const { eventId } = JSON.parse(readFileSync(join(syncDir, 'client-a-single-move.json'), 'utf8')) as { eventId: string };
+    expectedSingleEventId = eventId;
+    if (observedEventIds.has(eventId)) freshnessSeenResolve();
+
+    await Promise.race([
+     freshnessSeen,
+     new Promise((_, reject) => setTimeout(() => reject(new Error('freshness do Cliente B não observou o evento durante loadMore')), 8_000))
+    ]);
+    await expect(page.getByRole('button', { name: 'Carregando…' })).toBeVisible();
+    await page.waitForTimeout(200);
+
+    releasePage2Resolve();
+    const zzzRowB = page.getByRole('row').filter({ hasText: zzzSku });
+    await expect(zzzRowB).toContainText('7 un', { timeout: 5_000 });
+    expect(await page.locator('tbody tr').count()).toBeGreaterThan(50);
+    expect(await hasOverflow()).toBe(false);
+
+    const zzzHist = (await api(page, 'GET', `/api/orgs/${step1.orgId}/units/${step1.unitId}/movements?productId=${zzzId}`)).body.items;
+    expect(zzzHist.length).toBe(1);
+    expect(zzzHist[0].eventId).toBe(eventId);
+    console.log('  ✓ Atualização durante paginação sem F5 no cliente B (móvel 390px): página 2 exibiu 7 un após 1 única movimentação (sem novo lançamento)');
+   } finally {
+    releasePage2Resolve();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+   }
+
+   await searchBox.fill(step1.sku);
+   await expect(row).toContainText('21 un');
+   writeFileSync(join(syncDir, 'client-b-pagination-verified.flag'), 'done');
 
    // Aguarda Cliente A abrir o formulário com a versão antiga (21 un), e movimenta -1 un (21 -> 20 un)
    await waitForFile(join(syncDir, 'client-a-dialog-open.flag'));

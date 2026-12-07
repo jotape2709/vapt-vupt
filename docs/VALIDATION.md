@@ -1,5 +1,17 @@
 # Registro de validação
 
+## Intranet — Entrega B, complemento (revalidação pendente durante carga ou paginação) — 2026-12-06
+
+Base: `main` em `c719ceb45ac4781075b4ce6db78d10b71fda81f0` (PR #14 integrado; CI pós-merge `47719867284` aprovado nos 3 jobs), branch `intranet/entrega-b-fila-revalidacao`. Executado de fato em Linux (Node.js 22.23.5, Docker 29.10.0, Compose v5.8.0):
+
+- `npm audit --json` (**0 vulnerabilidades**), `npm run lint`, `npm run build` e `npm run build:server`: **passou**.
+- `npm run db:migrate` e `node --import tsx --test --test-concurrency=1 tests/*.test.ts` com PostgreSQL 17 descartável: **63 aprovados**, 0 falhas, 0 ignorados (inclui teste unitário de `canRunSilentRefresh` em `tests/live-sync.test.ts` provando retenção durante `loading`/`loadingMore` e execução imediata ao concluir).
+- `scripts/compat-previous.sh 93d11243e61df55880f0159d39d554e5f1219481`: **40/40 aprovados** (sem migração de schema).
+- `npm run test:browser` (Chrome local): **32/32 aprovados**.
+- Regressão dev `localhost` (`VV_COMPOSE_CLEAN=1 bash scripts/compose-validate.sh` + `npm run test:e2e-real`): **passou** (`16 + 1` pós-reinício), incluindo `8c` com duas sessões independentes e **1 única movimentação** (`+9 un`) enquanto a segunda sessão pagina (`Carregar mais produtos`): página 2 atualizou automaticamente para `9 un` sem F5 e sem outro lançamento (`8b` também aprovado em **1829 ms**, meta ≤ 5000 ms, além de `10c`/`10d`).
+- Compatibilidade do proxy de nuvem (`deploy/cloud/caddy/Caddyfile` validado no `caddy:2.11`) e ensaio autônomo de intranet sem WAN (`VV_OFFLINE_ONLY=1 bash deploy/intranet/test/drill.sh`): **passou em 250 s** com dois clientes virtuais independentes (`client-a` desktop 1440 px e `client-b` móvel 390 px, TLS estrito, redes `internal: true`): `client-b` carregando página 2 durante **1 única movimentação** (`+7 un`) exibiu `7 un` sem F5, sem outro lançamento e com zero overflow em 390 px; atualização automática `15 un → 21 un` em **2057 ms** (meta ≤ 5000 ms); reinício em 46 s preservando saldo e histórico únicos; 1369 linhas de log sem segredos.
+- **Não executado / pendente:** backup/restauração offline da intranet (Entrega C); validação física em dispositivos reais (PC Windows, Android, iPhone/Safari) e rede/DNS/Wi-Fi da loja (Entrega D). O aceite de estoque não aprova vendas/PDV, pagamentos, emissão fiscal ou conformidade LGPD.
+
 ## Intranet — Entrega B, item 2 (atualização automática entre telas abertas) — 2026-12-06
 
 Base: `main` em `3d42e1e7abf3c7a47a2e5b49016ed1a868908979` (PR #13 integrado; CI pós-merge `47603173245` aprovado nos 3 jobs), branch `intranet/entrega-b-atualizacao`. Executado de fato em Linux (Node.js 22.23.5, Docker 29.10.0, Compose v5.8.0):

@@ -10,9 +10,23 @@ export type Paged<T, Extra> = {
 };
 
 /**
+ * Decide se a revalidação silenciosa pode iniciar agora.
+ * Quando há carregamento inicial ou paginação (loadMore) em andamento, mantém `appliedSilent`
+ * inalterado para que a atualização pendente rode assim que a operação terminar.
+ */
+export function canRunSilentRefresh(
+ silentRefresh: number,
+ appliedSilent: number,
+ status: { sameKey: boolean; loading: boolean; loadingMore: boolean }
+): boolean {
+ return silentRefresh !== appliedSilent && status.sameKey && !status.loading && !status.loadingMore;
+}
+
+/**
  * Lista paginada com cancelamento: cada mudança de filtro (key) cancela a carga anterior e
  * ignora respostas atrasadas. "Carregar mais" acumula páginas da mesma consulta.
- * `silentRefresh` revalida em segundo plano preservando foco, páginas já abertas e dados em tela.
+ * `silentRefresh` revalida em segundo plano preservando foco, páginas já abertas e dados em tela;
+ * se chegar durante uma carga ou paginação, fica pendente e roda assim que a tabela concluir.
  */
 export function usePaged<T, Extra>(
  key: string,
@@ -28,19 +42,23 @@ export function usePaged<T, Extra>(
  const moreController = useRef<AbortController | null>(null);
  const silentController = useRef<AbortController | null>(null);
  const pagesLoadedRef = useRef(1);
+ const appliedSilentRef = useRef(silentRefresh);
+ const latestSilentRef = useRef(silentRefresh);
+ latestSilentRef.current = silentRefresh;
 
  useEffect(() => {
   const controller = new AbortController();
   moreController.current?.abort();
   silentController.current?.abort();
   pagesLoadedRef.current = 1;
-  setState(s => ({ ...s, key, loading: true, error: null, ...(s.key !== key ? { items: [], extra: null, nextCursor: null } : {}) }));
+  appliedSilentRef.current = latestSilentRef.current;
+  setState(s => ({ ...s, key, loading: true, loadingMore: false, error: null, ...(s.key !== key ? { items: [], extra: null, nextCursor: null } : {}) }));
   loadRef.current(undefined, controller.signal).then(page => {
    if (controller.signal.aborted) return;
    setState({ key, items: page.items, extra: page.extra, nextCursor: page.nextCursor, loading: false, loadingMore: false, error: null });
   }, e => {
    if (controller.signal.aborted || isAbort(e)) return;
-   setState(s => ({ ...s, loading: false, error: e instanceof RequestError ? e : new RequestError('server_error', 'Falha inesperada.') }));
+   setState(s => ({ ...s, loading: false, loadingMore: false, error: e instanceof RequestError ? e : new RequestError('server_error', 'Falha inesperada.') }));
   });
   return () => controller.abort();
  }, [key, attempt, refresh]);
@@ -49,15 +67,15 @@ export function usePaged<T, Extra>(
  stateRef.current = state;
 
  // Revalidação silenciosa disparada por sincronização em segundo plano: mantém busca, filtros,
- // foco, páginas já carregadas e dados existentes caso haja oscilação transitória de rede.
+ // foco, páginas já carregadas e dados existentes. Se chegar durante loading/loadMore (ou for
+ // abortada pelo início de um loadMore), roda automaticamente assim que a carga terminar.
  useEffect(() => {
-  if (silentRefresh === 0) return;
-  const s = stateRef.current;
-  if (s.key !== key || s.loading || s.loadingMore) return;
+  if (!canRunSilentRefresh(silentRefresh, appliedSilentRef.current, { sameKey: state.key === key, loading: state.loading, loadingMore: state.loadingMore })) return;
   silentController.current?.abort();
   const controller = new AbortController();
   silentController.current = controller;
   const forKey = key;
+  const targetSilent = silentRefresh;
   const targetPages = Math.max(1, pagesLoadedRef.current);
 
   void (async () => {
@@ -76,16 +94,18 @@ export function usePaged<T, Extra>(
      cursor = nextCursor;
     }
     if (controller.signal.aborted) return;
+    appliedSilentRef.current = targetSilent;
     setState(cur => cur.key !== forKey ? cur : { ...cur, items: merged, extra, nextCursor, loading: false, error: null });
    } catch (e) {
     if (controller.signal.aborted || isAbort(e)) return;
-    // Em falha transitória da revalidação silenciosa, preserva os dados em tela;
-    // o aviso de reconexão fica a cargo do controlador de sincronização.
+    // Em falha transitória da revalidação silenciosa, preserva os dados em tela e evita loop;
+    // quando a conexão voltar, o controlador de sincronização dispara um novo ciclo.
+    appliedSilentRef.current = targetSilent;
    }
   })();
 
   return () => controller.abort();
- }, [key, silentRefresh]);
+ }, [key, silentRefresh, state.key, state.loading, state.loadingMore]);
 
  const loadMore = useCallback(() => {
   const s = stateRef.current;
