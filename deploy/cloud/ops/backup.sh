@@ -13,10 +13,10 @@
 #   existe, essa ordem não produz função sem usuário, exceto se um usuário for EXCLUÍDO no intervalo.
 #   O manifesto registra esse número ("orphanMemberships"); --maintenance o torna zero por construção.
 # Nenhum dump em texto claro toca o disco: pg_dump | age -r <chave pública>.
-source "$(dirname "$0")/lib.sh"
+source "${VV_OPS_LIB:-$(dirname "$0")/lib.sh}"
 load_env
-local_only=0 maintenance=0
-for arg in "$@"; do case "$arg" in --local-only) local_only=1;; --maintenance) maintenance=1;; *) die "opção desconhecida: $arg";; esac; done
+local_only=0 maintenance=0 no_prune=0
+for arg in "$@"; do case "$arg" in --local-only) local_only=1;; --maintenance) maintenance=1;; --no-prune) no_prune=1;; *) die "opção desconhecida: $arg";; esac; done
 trap 'heartbeat fail "backup falhou em $(hostname) na linha $LINENO"' ERR
 command -v age >/dev/null || die "age ausente"
 [[ "${VV_BACKUP_AGE_RECIPIENT:-}" == age1* ]] || die "VV_BACKUP_AGE_RECIPIENT inválido"
@@ -101,16 +101,20 @@ if [ "$local_only" = 0 ]; then
  # rclone em contêiner: nada instalado no host; credencial só por variável de ambiente (--env-file
  # do Docker: valores literais, sem aspas). --immutable só impede o rclone de SOBRESCREVER arquivos
  # existentes; não protege contra exclusão — isso é papel do bloqueio de objetos/retenção do provedor.
- docker run --rm --network host --env-file "$VV_BACKUP_ENV_FILE" -v "$out:/data:ro" \
+ docker run --rm --network "${VV_RCLONE_NETWORK:-host}" --env-file "$VV_BACKUP_ENV_FILE" -v "$out:/data:ro" \
   "${VV_RCLONE_IMAGE:-rclone/rclone:1.71}" copy /data "$VV_BACKUP_REMOTE/$stamp" --immutable --s3-no-check-bucket
- docker run --rm --network host --env-file "$VV_BACKUP_ENV_FILE" -v "$out:/data:ro" \
+ docker run --rm --network "${VV_RCLONE_NETWORK:-host}" --env-file "$VV_BACKUP_ENV_FILE" -v "$out:/data:ro" \
   "${VV_RCLONE_IMAGE:-rclone/rclone:1.71}" check /data "$VV_BACKUP_REMOTE/$stamp" --one-way
  log "Enviado e conferido em $VV_BACKUP_REMOTE/$stamp"
 fi
 
 # Retenção local curta (a retenção longa é a do armazenamento externo, com bloqueio de exclusão).
-find "$VV_BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20*Z' -mtime +"${VV_BACKUP_LOCAL_KEEP_DAYS:-7}" -exec rm -rf {} +
+# Com --no-prune, o chamador (ex.: perfil intranet com fila pendente) executa sua própria retenção.
+if [ "$no_prune" = 0 ]; then
+ find "$VV_BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20*Z' -mtime +"${VV_BACKUP_LOCAL_KEEP_DAYS:-7}" -exec rm -rf {} +
+fi
+max_disk="${VV_BACKUP_MAX_DISK_PCT:-85}"
 usage=$(df -P "$VV_BACKUP_DIR" | awk 'NR==2{gsub("%","",$5);print $5}')
-[ "$usage" -lt 85 ] || { heartbeat fail "disco em ${usage}%"; die "disco em ${usage}%"; }
+[ "$usage" -lt "$max_disk" ] || { heartbeat fail "disco em ${usage}%"; die "disco em ${usage}%"; }
 heartbeat ok "backup $stamp $size disco ${usage}%"
 echo "$out"
