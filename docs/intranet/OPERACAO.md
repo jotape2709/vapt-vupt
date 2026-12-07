@@ -1,8 +1,8 @@
 # Vapt-Vupt em intranet (LAN da loja): instalação e operação
 
-> **Situação:** perfil de intranet da **entrega A**, verificado em ensaio automatizado sem WAN com dois clientes virtuais em contêineres/redes independentes ([relatório de validação](../INTRANET-ENTREGA-A.md)). **Não há instalação comercial em produção** nem homologação física em dispositivos reais concluída.
+> **Situação:** perfil de intranet das **entregas A, B e C**, verificado em ensaios automatizados sem WAN com clientes virtuais em contêineres/redes independentes ([Entrega A](../INTRANET-ENTREGA-A.md) · [Entrega B](../INTRANET-ENTREGA-B.md) · [Entrega C](../INTRANET-ENTREGA-C.md)). **Não há instalação comercial em produção** nem homologação física em dispositivos reais concluída (Entrega D).
 >
-> Decisão de arquitetura: [ADR 0002](../adr/0002-piloto-em-intranet.md). A modalidade opcional em nuvem permanece documentada em [docs/cloud/OPERACAO.md](../cloud/OPERACAO.md) ([ADR 0001](../adr/0001-hospedagem-em-nuvem.md)), compartilhando a mesma imagem, rotas de proxy, papéis do banco e realm do Keycloak. O ambiente de desenvolvimento continua em [docs/LOCAL-DEV.md](../LOCAL-DEV.md).
+> Decisão de arquitetura: [ADR 0002](../adr/0002-piloto-em-intranet.md). A modalidade opcional em nuvem permanece documentada em [docs/cloud/OPERACAO.md](../cloud/OPERACAO.md) ([ADR 0001](../adr/0001-hospedagem-em-nuvem.md)), compartilhando a mesma imagem, rotas de proxy, papéis do banco, realm do Keycloak e scripts base de backup/restauração. O ambiente de desenvolvimento continua em [docs/LOCAL-DEV.md](../LOCAL-DEV.md).
 
 ## Arquitetura na loja
 
@@ -20,9 +20,10 @@
        └─ app ──http interno──▶ keycloak:8080 (OIDC_INTERNAL_ORIGIN)
 
   administrador ── acesso local / SSH ──▶ 127.0.0.1:8081 (console do Keycloak)
+  backup cifrado: ops/backup.sh (pg_dump | age) ──▶ disco local + fila durável ──ops/backup-sync.sh──▶ cópia externa
 ```
 
-- **Autonomia sem internet:** com as imagens já carregadas no servidor, a pilha inicia, autentica usuários novos em navegador limpo, registra produtos/movimentações e reinicia preservando dados sem qualquer acesso externo.
+- **Autonomia sem internet:** com as imagens já carregadas no servidor, a pilha inicia, autentica usuários novos em navegador limpo, registra produtos/movimentações, gera backups cifrados locais com fila pendente e reinicia preservando dados sem qualquer acesso externo.
 - **Sem dados de demonstração:** o perfil da loja nasce com **0 empresas** e **0 usuários** no realm `vapt`. A demonstração em `/demo` continua isolada no navegador.
 - **Ponto único de falha:** servidor local, disco e energia da loja. Proteger servidor, switch e ponto de acesso com nobreak. O aceite de estoque **não** cobre vendas/PDV, pagamentos ou emissão fiscal.
 
@@ -30,7 +31,7 @@
 
 ### No servidor da loja (Linux)
 - Docker Engine com Docker Compose v2 (`docker compose version`)
-- `openssl`, `python3`, `curl`, `bash`
+- `openssl`, `python3`, `curl`, `bash` e `age` (para backup cifrado/decifragem na Entrega C)
 - IP fixo na LAN (reserva DHCP no roteador ou IP estático, ex.: `192.168.10.10`)
 - Relógio sincronizado (hora correta é obrigatória para TLS, sessões OIDC e auditoria)
 - Rede operacional da loja separada do Wi-Fi de visitantes
@@ -216,26 +217,96 @@ docker compose --env-file .env start
 
 ---
 
-## 6. Ensaio repetível sem WAN (autonomia local)
+## 6. Backup cifrado sem internet, fila pendente e restauração (Entrega C)
 
-Para comprovar a autonomia local em uma máquina com Docker (sem mexer na rede real da loja):
+Os scripts da intranet reaproveitam [`deploy/cloud/ops/backup.sh`](../../deploy/cloud/ops/backup.sh), [`deploy/cloud/ops/restore.sh`](../../deploy/cloud/ops/restore.sh) e [`deploy/cloud/ops/invariants.sql`](../../deploy/cloud/ops/invariants.sql), acrescentando operação offline com fila durável em disco, retomada automática após queda de internet ou reinício e restauração sem WAN.
+
+### 6.1. Chaves e cofre fora do servidor
+
+Gere o par de chaves `age` **fora do servidor da loja** (em máquina de custódia):
 
 ```bash
-# Completo (constrói a imagem da aplicação e do cliente virtual, depois roda tudo sem WAN):
+age-keygen -o age-identity.txt
+chmod 600 age-identity.txt
+age-keygen -y age-identity.txt   # chave PÚBLICA (age1...) para VV_BACKUP_AGE_RECIPIENT no .env
+```
+
+- **No servidor da loja:** coloque **apenas** a chave pública (`VV_BACKUP_AGE_RECIPIENT=age1...`) em `deploy/intranet/.env` e, se houver destino S3 externo, configure `VV_BACKUP_REMOTE` + `deploy/intranet/backup.env` (`chmod 600`, a partir de `backup.env.example`). Inclua a imagem do `rclone` no pacote offline usando `ops/package-images.sh build <versão> --with-rclone --out ...`.
+- **No cofre fora do servidor (obrigatório para recuperar perda total):** guarde `age-identity.txt` (chave privada), cópia cifrada de `deploy/intranet/.env`, `deploy/intranet/backup.env`, `/etc/vapt-vupt/tls/root.crt` e `root.key`, a versão do pacote de imagens e a lista de nomes DNS da loja. `ops/preflight.sh` recusa se detectar `AGE-SECRET-KEY-` no servidor ou em `VV_BACKUP_DIR`.
+
+### 6.2. Gerar backup sem internet, retomar envio e acompanhar estado
+
+```bash
+cd deploy/intranet
+
+# Backup cifrado online (funciona COM ou SEM internet; se offline, mantém na fila durável)
+ops/backup.sh
+
+# Alternativa em janela de manutenção (para Keycloak e app para consistência mútua dos 2 bancos)
+ops/backup.sh --maintenance
+
+# Somente cópia local cifrada (ex.: cópia posterior para mídia externa rotativa cifrada)
+ops/backup.sh --local-only
+
+# Retomar e verificar envios pendentes quando a internet voltar (rclone copy --immutable + check --one-way)
+ops/backup-sync.sh
+
+# Diagnóstico local sem segredos (último local, último externo verificado, pendentes, disco e validade da CA)
+ops/backup-status.sh --check-stack
+ops/backup-status.sh --json
+```
+
+- **Persistência após reinício:** cada cópia pendente fica gravada atomicamente em `$VV_BACKUP_DIR/pending/<carimbo>.json` e consolidada em `$VV_BACKUP_DIR/state.json` (`chmod 600`, sem segredos). Reiniciar os contêineres ou o servidor preserva a fila.
+- **Retenção segura:** `ops/backup.sh` e `ops/backup-sync.sh` removem apenas cópias locais mais antigas que `VV_BACKUP_LOCAL_KEEP_DAYS` (padrão `7`) que **já foram sincronizadas**, protegendo sempre qualquer cópia pendente e a última cópia local íntegra.
+- **Agendamento (`systemd`):** copie os 4 arquivos de `deploy/intranet/ops/systemd/` para `/etc/systemd/system/`, ajuste `WorkingDirectory` e `User`, e ative ambos os timers (`vapt-vupt-intranet-backup.timer` roda mesmo sem internet; `vapt-vupt-intranet-backup-sync.timer` retoma envios pendentes 3 min após ligar o servidor e a cada 15 min).
+
+### 6.3. Restauração em instalação limpa (perda total do servidor)
+
+Na máquina substituta (com Docker, `age`, `python3`, pacote de imagens carregado via `ops/package-images.sh load`, DNS interno apontando para o novo IP e materiais do cofre):
+
+```bash
+cd deploy/intranet
+
+# 1. Baixe a última cópia externa (ou copie da mídia cifrada local)
+#    (ou use --from-remote <CARIMBO> diretamente em ops/restore.sh)
+ops/restore.sh \
+  --from-remote <CARIMBO> --download-dir /tmp/restore-in \
+  --identity /caminho-seguro/age-identity.txt \
+  --env /caminho-seguro/intranet.env \
+  --project vapt-vupt-intranet \
+  --with-proxy --keep
+```
+
+O script confere `SHA256SUMS`, decifra os dumps e o manifesto, recusa qualquer volume `pgdata` já existente, restaura `vapt_vupt` e `keycloak`, recalcula todos os invariantes de saldo/cadeia/RLS/usuários do realm, **invalida sessões anteriores** (exigindo novo login de cada pessoa), sobe Keycloak, API e Caddy (`VV_PULL_POLICY=never`) e confirma `/ready` e o emissor OIDC. Remova `age-identity.txt` da máquina após concluir.
+
+- **Perda potencial (RPO) e retorno (RTO):** em perda total do servidor sem cópia mais recente, todas as movimentações gravadas **após o horário da última cópia disponível fora do servidor** são perdidas. Ajuste `OnCalendar` em `vapt-vupt-intranet-backup.timer` (padrão 4 h) conforme a tolerância da loja ou planeje arquivamento contínuo de WAL (PITR). O tempo medido no ensaio (`~100 s` do download até a primeira nova movimentação confirmada) **não** inclui adquirir/preparar o servidor substituto, carregar imagens nem reconfigurar DNS.
+
+---
+
+## 7. Ensaios repetíveis sem WAN (autonomia local e recuperação)
+
+Para comprovar a autonomia local (Entregas A e B) e a recuperação completa (Entrega C) em uma máquina com Docker, sem mexer na rede real da loja:
+
+```bash
+# Entregas A + B (autonomia sem WAN, TLS estrito, 2 clientes, atualização sem F5 e retomada):
 bash deploy/intranet/test/drill.sh
 
 # Opcional: testar também o ciclo salvar/carregar pacote offline (.tar.gz + SHA-256):
 VV_TEST_BUNDLE=1 bash deploy/intranet/test/drill.sh
 
+# Entrega C (backup cifrado offline, fila pendente pós-reinício, retomada/verificação, restauração limpa e RTO/RPO):
+bash deploy/intranet/test/drill-recovery.sh
+
 # Somente fase offline (usando imagens já construídas/carregadas localmente):
 VV_OFFLINE_ONLY=1 VV_DRILL_IMAGE=vapt-vupt-app:intranet-<sha> bash deploy/intranet/test/drill.sh
+VV_OFFLINE_ONLY=1 VV_DRILL_IMAGE=vapt-vupt-app:intranet-<sha> bash deploy/intranet/test/drill-recovery.sh
 ```
 
-O ensaio executa todos os serviços e dois contêineres clientes independentes em redes Docker `internal: true` (sem rota default / sem WAN), valida controle negativo TLS (cliente sem CA falha), confiança TLS real (Chromium sem `ignoreHTTPSErrors`), login OIDC, cadastro, entrada, consulta pelo segundo cliente em viewport móvel, replay de `eventId`, reconciliação de resposta perdida, conflito de versão entre os dois clientes, RBAC, logout, reinício preservando volumes e ausência de segredos nos logs. Ao final, remove **somente** o projeto descartável `vv-lan-drill`.
+Os ensaios executam todos os serviços e contêineres clientes independentes em redes Docker `internal: true` (sem rota default / sem WAN), validam confiança TLS real (Chromium sem `ignoreHTTPSErrors`), login OIDC, operação multi-sessão, backup cifrado sem internet, persistência da fila pendente pós-reinício, retomada e verificação externa (`rclone check --one-way`), recuperação limpa com contas recuperadas e auditoria de logs sem segredos. Ao final, removem **somente** os projetos descartáveis de ensaio.
 
 ---
 
-## 7. Como testar hoje no seu computador e no celular (mesma rede Wi-Fi)
+## 8. Como testar hoje no seu computador e no celular (mesma rede Wi-Fi)
 
 1. Descubra o IP LAN do seu computador (ex.: `ip -4 addr`, suponha `192.168.1.50`).
 2. Prepare a imagem uma vez (online): `deploy/intranet/ops/package-images.sh build local-teste`.
