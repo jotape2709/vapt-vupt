@@ -5,6 +5,7 @@ VV_INTRANET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VV_REPO_DIR="$(cd "$VV_INTRANET_DIR/../.." && pwd)"
 VV_CLOUD_DIR="$VV_REPO_DIR/deploy/cloud"
 VV_ENV_FILE="${VV_ENV_FILE:-$VV_INTRANET_DIR/.env}"
+VV_BACKUP_ENV_FILE="${VV_BACKUP_ENV_FILE:-$VV_INTRANET_DIR/backup.env}"
 
 VV_COMPOSE_FILES=(-f "$VV_INTRANET_DIR/compose.yaml")
 if [ -n "${VV_COMPOSE_EXTRA:-}" ]; then
@@ -37,6 +38,11 @@ load_env() {
  VV_CADDYFILE="${VV_CADDYFILE:-./caddy/Caddyfile}"
  VV_KC_ADMIN_PORT="${VV_KC_ADMIN_PORT:-8081}"
  VV_KEYCLOAK_BOOTSTRAP_ADMIN="${VV_KEYCLOAK_BOOTSTRAP_ADMIN:-bootstrap-admin}"
+ VV_BACKUP_DIR="${VV_BACKUP_DIR:-/var/backups/vapt-vupt}"
+ VV_RCLONE_IMAGE="${VV_RCLONE_IMAGE:-rclone/rclone:1.71}"
+ VV_RCLONE_NETWORK="${VV_RCLONE_NETWORK:-host}"
+ VV_BACKUP_LOCAL_KEEP_DAYS="${VV_BACKUP_LOCAL_KEEP_DAYS:-7}"
+ VV_BACKUP_MAX_DISK_PCT="${VV_BACKUP_MAX_DISK_PCT:-85}"
 }
 
 dc() {
@@ -71,4 +77,12 @@ wait_healthy() { # serviço, tentativas (3 s cada)
   sleep 3
  done
  die "serviço $1 não ficou saudável"
+}
+
+# Heartbeat opcional: nunca interrompe o backup local quando a internet está fora.
+heartbeat() { # ok|fail mensagem
+ [ -n "${VV_BACKUP_HEARTBEAT_URL:-}" ] || return 0
+ local url="$VV_BACKUP_HEARTBEAT_URL"
+ [ "${1:-}" = fail ] && url="$url/fail"
+ curl -fsS --connect-timeout 3 -m 6 --data-raw "${2:-}" "$url" >/dev/null 2>&1 || log "aviso: heartbeat não enviado (sem conexão externa ou destino indisponível)"
 }

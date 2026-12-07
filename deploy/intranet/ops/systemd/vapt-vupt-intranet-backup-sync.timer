@@ -1,0 +1,11 @@
+# Verifica a fila pendente 3 min após ligar o servidor e a cada 15 min enquanto ativo.
+[Unit]
+Description=Vapt-Vupt intranet: agenda de retomada de envios externos pendentes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

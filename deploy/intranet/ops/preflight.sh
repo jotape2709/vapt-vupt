@@ -153,10 +153,41 @@ if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
    fi
   done
   [ "$missing" = 0 ] && ok "todas as 4 imagens disponíveis localmente (pronto para iniciar sem WAN)"
+  if [ -n "${VV_BACKUP_REMOTE:-}" ] && ! docker image inspect "$VV_RCLONE_IMAGE" >/dev/null 2>&1; then
+   bad "imagem de envio externo ausente localmente (VV_PULL_POLICY=never): $VV_RCLONE_IMAGE (use ops/package-images.sh build --with-rclone)"
+  fi
  fi
  dc config -q && ok "compose válido" || bad "compose inválido"
 else
  bad "docker compose ausente"
+fi
+
+if [ -n "${VV_BACKUP_AGE_RECIPIENT:-}" ]; then
+ if [[ "$VV_BACKUP_AGE_RECIPIENT" == *REPLACE* ]] || ! [[ "$VV_BACKUP_AGE_RECIPIENT" =~ ^age1[0-9a-z]{40,}$ ]]; then
+  bad "VV_BACKUP_AGE_RECIPIENT inválido (informe a chave pública age1...)"
+ else
+  ok "chave pública age configurada para backup cifrado"
+ fi
+ command -v age >/dev/null && ok "binário age disponível" || bad "age ausente (necessário para ops/backup.sh)"
+fi
+
+if [ -n "${VV_BACKUP_REMOTE:-}" ]; then
+ [ -n "${VV_BACKUP_AGE_RECIPIENT:-}" ] || bad "VV_BACKUP_REMOTE exige VV_BACKUP_AGE_RECIPIENT (nunca enviar backup sem cifra)"
+ if [ -f "$VV_BACKUP_ENV_FILE" ]; then
+  bperm=$(stat -c %a "$VV_BACKUP_ENV_FILE")
+  [ "$bperm" = 600 ] && ok "credencial externa com permissão 600 ($VV_BACKUP_ENV_FILE)" || bad "permissão $bperm em $VV_BACKUP_ENV_FILE (use chmod 600)"
+  grep -q 'REPLACE' "$VV_BACKUP_ENV_FILE" && bad "$VV_BACKUP_ENV_FILE ainda tem valor de modelo (REPLACE)" || ok "credencial externa preenchida"
+ else
+  bad "credencial de backup externo ausente: $VV_BACKUP_ENV_FILE (copie de backup.env.example)"
+ fi
+fi
+
+# A chave privada age (decifragem) nunca deve permanecer no servidor de operação ou no diretório de backups.
+if [ -d "$VV_INTRANET_DIR" ] && grep -rElq --exclude-dir=ops --exclude-dir=test -- '^AGE-SECRET-KEY-1[A-Z0-9]{40,}' "$VV_INTRANET_DIR" 2>/dev/null; then
+ bad "chave privada age encontrada em $VV_INTRANET_DIR (mantenha somente no cofre fora do servidor)"
+fi
+if [ -n "${VV_BACKUP_DIR:-}" ] && [ -d "$VV_BACKUP_DIR" ] && grep -rElq -- '^AGE-SECRET-KEY-1[A-Z0-9]{40,}' "$VV_BACKUP_DIR" 2>/dev/null; then
+ bad "chave privada age encontrada em $VV_BACKUP_DIR (mantenha somente no cofre fora do servidor)"
 fi
 
 if [ "$errors" -gt 0 ]; then

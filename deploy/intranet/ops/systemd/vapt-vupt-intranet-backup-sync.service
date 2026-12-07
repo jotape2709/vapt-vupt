@@ -1,0 +1,15 @@
+# Copie para /etc/systemd/system/ e ajuste WorkingDirectory e User (membro do grupo docker).
+# Retoma e verifica envios externos pendentes após queda de internet ou reinício do servidor.
+[Unit]
+Description=Vapt-Vupt intranet: retomada e verificação de envios externos pendentes
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vapt
+WorkingDirectory=/opt/vapt-vupt/deploy/intranet
+ExecStart=/opt/vapt-vupt/deploy/intranet/ops/backup-sync.sh --soft-fail
+Nice=10
+IOSchedulingClass=idle

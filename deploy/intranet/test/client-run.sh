@@ -69,4 +69,5 @@ fi
 
 # 5. Executa o teste Playwright real (ignoreHTTPSErrors = false!)
 cd /work
-exec npx playwright test -c playwright.real.config.ts --trace off tests/e2e-real/intranet-lan.spec.ts
+spec="${E2E_SPEC:-tests/e2e-real/intranet-lan.spec.ts}"
+exec npx playwright test -c playwright.real.config.ts --trace off "$spec"

@@ -12,12 +12,13 @@
 source "$(dirname "$0")/lib.sh"
 
 cmd="${1:-}"
-[ -n "$cmd" ] || die "uso: $0 build <versão> [--out <arquivo.tar.gz>] [--no-pull] | load <arquivo.tar[.gz]>"
+[ -n "$cmd" ] || die "uso: $0 build <versão> [--out <arquivo.tar.gz>] [--no-pull] [--with-rclone] | load <arquivo.tar[.gz]>"
 shift
 
 pg_img="${VV_POSTGRES_IMAGE:-postgres:17}"
 kc_img="${VV_KEYCLOAK_IMAGE:-keycloak/keycloak:26.4}"
 caddy_img="${VV_CADDY_IMAGE:-caddy:2.11}"
+rclone_img="${VV_RCLONE_IMAGE:-rclone/rclone:1.71}"
 
 case "$cmd" in
  build)
@@ -25,11 +26,12 @@ case "$cmd" in
   [ -n "$version" ] || die "informe a versão da imagem (ex.: 0.3.0; nunca latest)"
   [ "$version" != "latest" ] || die "não use a tag latest"
   shift
-  out="" no_pull=0
+  out="" no_pull=0 with_rclone="${VV_INCLUDE_RCLONE:-0}"
   while [ $# -gt 0 ]; do
    case "$1" in
     --out) out="${2:-}"; shift 2 ;;
     --no-pull) no_pull=1; shift ;;
+    --with-rclone) with_rclone=1; shift ;;
     *) die "opção desconhecida: $1" ;;
    esac
   done
@@ -39,7 +41,9 @@ case "$cmd" in
   # shellcheck disable=SC2086
   docker build ${VV_BUILD_ARGS:-} -f "$VV_CLOUD_DIR/Dockerfile" --build-arg "VV_VERSION=$version" -t "$app_img" "$VV_REPO_DIR"
 
-  for img in "$pg_img" "$kc_img" "$caddy_img"; do
+  base_images=("$pg_img" "$kc_img" "$caddy_img")
+  [ "$with_rclone" = 1 ] && base_images+=("$rclone_img")
+  for img in "${base_images[@]}"; do
    if ! docker image inspect "$img" >/dev/null 2>&1; then
     [ "$no_pull" = 0 ] || die "imagem $img ausente localmente e --no-pull ativo"
     log "Baixando imagem base $img"
@@ -49,7 +53,7 @@ case "$cmd" in
    fi
   done
 
-  images=("$app_img" "$pg_img" "$kc_img" "$caddy_img")
+  images=("$app_img" "${base_images[@]}")
   log "Imagens prontas localmente:"
   for img in "${images[@]}"; do
    id=$(docker image inspect -f '{{.Id}}' "$img")

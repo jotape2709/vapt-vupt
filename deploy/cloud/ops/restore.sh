@@ -11,11 +11,12 @@
 #   --project   nome do projeto Compose de destino (padrão vv-restore-<carimbo>)
 #   --with-proxy  sobe também o Caddy (recuperação real; exige DNS e portas 80/443)
 #   --keep      mantém o ambiente restaurado (sem --keep, ensaio é destruído ao final)
-source "$(dirname "$0")/lib.sh"
-backup="" identity="" envfile="" project="" proxy=0 keep=0
+source "${VV_OPS_LIB:-$(dirname "$0")/lib.sh}"
+backup="" identity="" envfile="" project="" proxy=0 keep=0 revoke_sessions=0
 while [ $# -gt 0 ]; do case "$1" in
  --backup) backup="$2"; shift 2;; --identity) identity="$2"; shift 2;; --env) envfile="$2"; shift 2;;
  --project) project="$2"; shift 2;; --with-proxy) proxy=1; shift;; --keep) keep=1; shift;;
+ --revoke-sessions) revoke_sessions=1; shift;;
  *) die "opção desconhecida: $1";; esac; done
 [ -d "$backup" ] && [ -f "$identity" ] || die "informe --backup DIR e --identity ARQ"
 command -v age >/dev/null && command -v python3 >/dev/null || die "age e python3 são necessários"
@@ -100,6 +101,11 @@ orphans=$(comm -23 <(tr ' ' '\n' <<<"$members" | grep . | sort) <(tr ' ' '\n' <<
 if [ "$orphans" = "$(mf orphanMemberships)" ]; then
  echo "  ✓ funções sem usuário no Keycloak: $orphans (igual ao backup)"
 else echo "  ✗ funções sem usuário no Keycloak: $orphans (backup: $(mf orphanMemberships), modo $(mf mode))"; fail=1; fi
+
+if [ "$revoke_sessions" = 1 ]; then
+ revoked=$(psql_super -d vapt_vupt -c "WITH u AS (UPDATE sessions SET revoked_at = COALESCE(revoked_at, now()), revoked_reason = COALESCE(revoked_reason, 'admin') WHERE revoked_at IS NULL RETURNING 1) SELECT count(*) FROM u;")
+ echo "  ✓ sessões anteriores invalidadas pós-restauração: $revoked (novo login obrigatório)"
+fi
 
 log "Migrations (esperado: nada a aplicar se a imagem for a do backup)"
 dc --profile ops run --rm migrate

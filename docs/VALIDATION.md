@@ -1,5 +1,18 @@
 # Registro de validação
 
+## Intranet — Entrega C (backup cifrado offline, fila pendente e recuperação limpa) — 2026-12-06
+
+Base: `main` em `9734e6338c9df935461ce19afe36c17a945f9d6d` (PR #15 integrado; CI pós-merge `47723490712` aprovado nos 3 jobs), branch `intranet/entrega-c-backup-recuperacao`. Executado de fato em Linux (Node.js 22.23.5, Docker 29.10.0, Compose v5.8.0, `age 1.1.1`):
+
+- `npm run lint` e testes unitários focados (`tests/intranet-profile.test.ts` + `tests/intranet-backup.test.ts`): **5/5 aprovados** (fila durável, redação de segredos, retenção protegendo pendentes e última cópia local íntegra, `preflight.sh` rejeitando chave privada `age` no servidor, `backup-status.sh --json` e integridade do perfil de nuvem).
+- Ensaio completo de backup offline e recuperação limpa (`VV_OFFLINE_ONLY=1 bash deploy/intranet/test/drill-recovery.sh`, também adicionado ao job paralelo `intranet-recovery` em `.github/workflows/checks.yml`): **passou em 347 s** (sem WAN nos serviços/clientes da loja, TLS estrito sem `ignoreHTTPSErrors`):
+  - Backup cifrado sem internet (`ops/backup.sh` em rede `internal: true`): concluído em **7 s**, 3 arquivos `.age` sem texto claro, `SHA256SUMS` íntegro, 0 arquivos no destino externo e 1 envio pendente na fila.
+  - Reinício completo do servidor (`dc stop && dc up -d` em 41 s): fila preservada; tentativa offline de `backup-sync.sh` devolveu saída `2` mantendo a pendência.
+  - Retomada e verificação externa (`ops/backup-sync.sh`): concluída em **5 s** (`rclone check --one-way`, 4 arquivos no destino, fila zerada, idempotência confirmada).
+  - Perda total (`down -v` + remoção de backups locais) e recuperação em instalação limpa (`ops/restore.sh --with-proxy`): chave errada recusada; todos os invariantes SQL/Keycloak conferidos; 3/3 sessões anteriores invalidadas (`3 → 0`); login HTTPS com 3 contas recuperadas (`operador.rec`, `consulta.rec`, `gestor.rec`) comprovando permissões, saldo (`14 un` recuperado + `+2 un` pós-recuperação = `16 un`) e histórico.
+  - **RTO medido:** 1 s download + 85 s restauração limpa = **86 s** serviços prontos / **100 s** até a primeira nova movimentação confirmada (exclui hardware, carga de imagens e DNS). **RPO medido:** 3/3 movimentações pré-backup recuperadas; **2 movimentações** gravadas após a última cópia disponível (`+4 un`, `-1 un`, saldo líquido `+3 un`, janela de 72 s) perdidas na falha total. 389 linhas de log sem segredos. Detalhes em [docs/INTRANET-ENTREGA-C.md](INTRANET-ENTREGA-C.md).
+- **Não executado / pendente:** validação física em equipamentos reais da loja (Entrega D), cofre/S3 real com Object Lock e ativação real das units `systemd`. O aceite de estoque não aprova vendas/PDV, pagamentos, emissão fiscal ou conformidade LGPD.
+
 ## Intranet — Entrega B, complemento (revalidação pendente durante carga ou paginação) — 2026-12-06
 
 Base: `main` em `c719ceb45ac4781075b4ce6db78d10b71fda81f0` (PR #14 integrado; CI pós-merge `47719867284` aprovado nos 3 jobs), branch `intranet/entrega-b-fila-revalidacao`. Executado de fato em Linux (Node.js 22.23.5, Docker 29.10.0, Compose v5.8.0):
