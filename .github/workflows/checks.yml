@@ -126,3 +126,30 @@ jobs:
         with:
           name: intranet-offline-results
           path: intranet-offline-results/
+
+  # Ensaio completo de backup cifrado offline, fila pendente pós-reinício, retomada/verificação
+  # externa e recuperação em instalação limpa da intranet (Entrega C), com medição de RTO e RPO.
+  intranet-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar age para cifra/decifragem de backup
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age && age --version
+      - name: Preparação online das imagens (aplicação, base, rclone e cliente virtual)
+        run: |
+          tag="intranet-rec-$(git rev-parse --short HEAD)"
+          echo "VV_DRILL_IMAGE=vapt-vupt-app:$tag" >> "$GITHUB_ENV"
+          deploy/intranet/ops/package-images.sh build "$tag" --with-rclone
+          docker build -f deploy/intranet/test/Dockerfile.client -t vapt-vupt-lan-client:local .
+      - name: Ensaio completo de backup offline, fila pendente e recuperação limpa (Entrega C)
+        run: |
+          set -o pipefail
+          mkdir -p intranet-recovery-results
+          VV_OFFLINE_ONLY=1 \
+          bash deploy/intranet/test/drill-recovery.sh | tee intranet-recovery-results/recovery-report.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intranet-recovery-results
+          path: intranet-recovery-results/
