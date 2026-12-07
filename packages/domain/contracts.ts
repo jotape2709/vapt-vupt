@@ -178,6 +178,16 @@ export const MovementResultSchema = z.object({
 }).strict();
 export type MovementResult = z.infer<typeof MovementResultSchema>;
 
+export const UnitFreshnessSchema = z.object({
+ organizationId: uuid,
+ unitId: uuid,
+ revision: z.string().min(1).max(160),
+ latestEventId: uuid.nullable(),
+ latestRecordedAt: z.string().nullable(),
+ checkedAt: z.string()
+}).strict();
+export type UnitFreshness = z.infer<typeof UnitFreshnessSchema>;
+
 /* ---------- Sessão, contexto e organizações ---------- */
 
 export const SessionSchema = z.object({

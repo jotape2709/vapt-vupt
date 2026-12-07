@@ -241,7 +241,7 @@ fi
 note "client-a (desktop 1440px, contêiner independente):"
 grep -E 'Cliente virtual|✓|passed' "$work/client-a.log" | sed 's/^/      /' | tee -a "$report"
 note "client-b (móvel 390px, contêiner independente):"
-grep -E 'Cliente virtual|✓|passed' "$work/client-b.log" | sed 's/^/      /' | tee -a "$report"
+grep -E 'Cliente virtual|Atualização automática|✓|passed' "$work/client-b.log" | sed 's/^/      /' | tee -a "$report"
 
 step "Reinício completo preservando volumes (100% sem WAN, pull_policy=never)"
 s=$(date +%s)

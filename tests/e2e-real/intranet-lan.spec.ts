@@ -20,11 +20,11 @@ const shot = async (page: import('@playwright/test').Page, name: string) => {
  if (shotsDir) await page.screenshot({ path: join(shotsDir, name + '.png') });
 };
 
-async function waitForFile(path: string, timeoutMs = 120_000) {
+async function waitForFile(path: string, timeoutMs = 120_000, pollMs = 100) {
  const deadline = Date.now() + timeoutMs;
  while (!existsSync(path)) {
   if (Date.now() > deadline) throw new Error(`Timeout aguardando arquivo de sincronização: ${path}`);
-  await new Promise(r => setTimeout(r, 250));
+  await new Promise(r => setTimeout(r, pollMs));
  }
 }
 
@@ -178,29 +178,49 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
    };
    writeFileSync(join(syncDir, 'step1-ready.json'), JSON.stringify(step1));
 
+   // 4b. Entrega B (item 2): Cliente B deixa o estoque aberto (15 un) ANTES da movimentação.
+   // Cliente A confirma entrada (+6 un -> 21 un) e registra o instante exato da confirmação.
+   await waitForFile(join(syncDir, 'client-b-watching.json'), 120_000, 50);
+   await row.getByRole('button', { name: `Registrar entrada de ${product.name}` }).click();
+   const liveDialog = page.getByRole('dialog', { name: 'Registrar movimentação' });
+   await liveDialog.getByLabel(/^Quantidade/).fill('6');
+   await liveDialog.getByLabel('Motivo', { exact: true }).fill('Entrada refletida sem F5 na intranet');
+   await liveDialog.getByRole('button', { name: 'Registrar entrada', exact: true }).click();
+   await expect(page.getByRole('status').filter({ hasText: 'Entrada confirmada pelo servidor' })).toContainText('Saldo 15 → 21 un.');
+   writeFileSync(join(syncDir, 'client-a-live-confirmed.json'), JSON.stringify({ confirmedAt: Date.now(), expectedBalance: 21 }));
+   await expect(row).toContainText('21 un');
+
+   // Aguarda Cliente B comprovar a atualização automática (<= 5 s sem F5) e a reconexão
+   await waitForFile(join(syncDir, 'client-b-live-verified.flag'), 120_000, 50);
+
    // 5. Conflito de versão entre Cliente A e Cliente B (dois contêineres distintos na LAN)
-   // Cliente A abre o diálogo segurando a versão com saldo 15 un.
+   // Cliente A abre o diálogo segurando a versão com saldo 21 un.
    await row.getByRole('button', { name: `Registrar saída de ${product.name}` }).click();
    const conflictDialog = page.getByRole('dialog', { name: 'Registrar movimentação' });
    await conflictDialog.getByLabel(/^Quantidade/).fill('4');
    await conflictDialog.getByRole('button', { name: 'Venda no balcão' }).click();
    writeFileSync(join(syncDir, 'client-a-dialog-open.flag'), 'ready');
 
-   // Aguarda Cliente B movimentar (-1 un -> 14 un) a partir do outro equipamento virtual na LAN
+   // Aguarda Cliente B movimentar (-1 un -> 20 un) a partir do outro equipamento virtual na LAN
    await waitForFile(join(syncDir, 'client-b-moved.flag'));
+   // Aguarda um ciclo da sincronização leve: o formulário aberto de Cliente A permanece preservado
+   await page.waitForTimeout(2300);
+   await expect(conflictDialog).toBeVisible();
+   await expect(conflictDialog.getByLabel(/^Quantidade/)).toHaveValue('4');
+   await expect(conflictDialog.getByLabel('Motivo', { exact: true })).toHaveValue('Venda no balcão');
 
    // Cliente A tenta gravar com expectedVersion desatualizada -> conflito explícito (409)
    await conflictDialog.getByRole('button', { name: 'Registrar saída', exact: true }).click();
-   await expect(conflictDialog.getByRole('alert').filter({ hasText: 'O saldo deste produto mudou' })).toContainText('Saldo atual: 14 un');
-   await expect(conflictDialog.locator('.balance-preview')).toContainText('Saldo atual14 un');
+   await expect(conflictDialog.getByRole('alert').filter({ hasText: 'O saldo deste produto mudou' })).toContainText('Saldo atual: 20 un');
+   await expect(conflictDialog.locator('.balance-preview')).toContainText('Saldo atual20 un');
    await shot(page, 'intranet-03-client-a-conflict');
 
-   // Após revisar o saldo atualizado (14 un), confirma novamente -> 14 -> 10 un
+   // Após revisar o saldo atualizado (20 un), confirma novamente -> 20 -> 16 un
    await conflictDialog.getByRole('button', { name: 'Registrar saída', exact: true }).click();
-   await expect(page.getByRole('status').filter({ hasText: 'Saída confirmada pelo servidor' })).toContainText('Saldo 14 → 10 un.');
-   await expect(row).toContainText('10 un');
+   await expect(page.getByRole('status').filter({ hasText: 'Saída confirmada pelo servidor' })).toContainText('Saldo 20 → 16 un.');
+   await expect(row).toContainText('16 un');
 
-   // 5b. Entrega B: entrada gravada com resposta perdida, fecha a aba e reabre -> comprovante sem duplicar (+3 un -> 13 un)
+   // 5b. Entrega B (item 1): entrada gravada com resposta perdida, fecha a aba e reabre -> comprovante sem duplicar (+3 un -> 19 un)
    let closeTabPayload: Record<string, unknown> | null = null;
    await page.route('**/units/*/movements', async route => {
     if (route.request().method() !== 'POST') return route.continue();
@@ -227,18 +247,18 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
    await expect(recovery).toBeVisible();
    await expect(recovery.getByText('Comprovante de movimentação')).toBeVisible();
    await expect(recovery).toContainText('Esta movimentação já foi gravada no servidor. O saldo não foi alterado de novo.');
-   await expect(recovery).toContainText('Saldo 10 → 13 un');
+   await expect(recovery).toContainText('Saldo 16 → 19 un');
    await expect(recovery).toContainText('Gestor Ensaio');
    await expect(recovery.locator('code')).toHaveText(closeTabEventId);
    await shot(page, 'intranet-05-reopen-comprovante');
    await recovery.getByRole('button', { name: 'Fechar comprovante' }).click();
    await expect(recovery).toHaveCount(0);
 
-   // 5c. Entrega B: 404 pendente de conferência, isolamento em computador compartilhado e reenvio idempotente (+4 un -> 17 un)
+   // 5c. Entrega B (item 1): 404 pendente de conferência, isolamento em computador compartilhado e reenvio idempotente (+4 un -> 23 un)
    await page.getByRole('button', { name: /^Estoque/ }).click();
    await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(product.sku);
    const rowAfterReopen = page.getByRole('row').filter({ hasText: product.sku });
-   await expect(rowAfterReopen).toContainText('13 un');
+   await expect(rowAfterReopen).toContainText('19 un');
 
    let pendingPayload: Record<string, unknown> | null = null;
    await page.route('**/units/*/movements', async route => {
@@ -282,7 +302,7 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
    await expect(recovery).toContainText('Pendente de conferência: esta movimentação ainda não aparece no servidor.');
    await expect(recovery.locator('code')).toHaveText(pendingEventId);
 
-   // Reenvio 1 grava (+4 un -> 17 un) mas perde a resposta; Reenvio 2 repete mesmo payload/eventId sem duplicar
+   // Reenvio 1 grava (+4 un -> 23 un) mas perde a resposta; Reenvio 2 repete mesmo payload/eventId sem duplicar
    const resentPayloads: Record<string, unknown>[] = [];
    let resendCalls = 0;
    await page.route('**/units/*/movements', async route => {
@@ -305,21 +325,21 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
    await recovery.getByRole('button', { name: 'Reenviar o mesmo registro' }).click();
    await expect(recovery.getByText('Comprovante de movimentação')).toBeVisible();
    await expect(recovery).toContainText('Esta movimentação já foi gravada no servidor. O saldo não foi alterado de novo.');
-   await expect(recovery).toContainText('Saldo 13 → 17 un');
+   await expect(recovery).toContainText('Saldo 19 → 23 un');
    await expect(recovery.locator('code')).toHaveText(pendingEventId);
 
    expect(resentPayloads.length).toBe(2);
    expect(resentPayloads[0]).toEqual(pendingPayload);
    expect(resentPayloads[1]).toEqual(pendingPayload);
-   expect((await stockItem()).quantity).toBe(17);
+   expect((await stockItem()).quantity).toBe(23);
 
    const finalHistory = (await api(page, 'GET', `/api/orgs/${org.id}/units/${unitId}/movements?productId=${productId}`)).body.items;
-   expect(finalHistory.length).toBe(7);
+   expect(finalHistory.length).toBe(8);
    expect(finalHistory.filter((m: { eventId: string }) => m.eventId === closeTabEventId).length).toBe(1);
    expect(finalHistory.filter((m: { eventId: string }) => m.eventId === pendingEventId).length).toBe(1);
    const finalState: FinalState = {
     sku: product.sku, name: product.name, orgId: org.id, orgName: org.displayName, unitId,
-    productId, finalBalance: 17, expectedMovements: 7,
+    productId, finalBalance: 23, expectedMovements: 8,
     eventIds: finalHistory.map((m: { eventId: string }) => m.eventId)
    };
    writeFileSync(join(syncDir, 'final-state.json'), JSON.stringify(finalState));
@@ -336,7 +356,7 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
   }
  });
 
- test('client-b: segundo cliente na LAN (viewport móvel) consulta saldo/histórico, confere RBAC e gera conflito', async ({ browser }) => {
+ test('client-b: segundo cliente na LAN (viewport móvel) consulta saldo/histórico, atualiza sem F5 (<=5s), confere RBAC e gera conflito', async ({ browser }) => {
   test.skip(role !== 'client-b');
   const operatorUser = process.env.E2E_OPERATOR_USER!;
   const operatorPassword = process.env.E2E_OPERATOR_PASSWORD!;
@@ -391,17 +411,51 @@ test.describe('intranet sem WAN (clientes independentes e TLS confiável)', () =
    const noCsrf = await page.evaluate(async path => (await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, `/api/orgs/${step1.orgId}/units/${step1.unitId}/movements`);
    expect(noCsrf).toBe(403);
 
-   // Aguarda Cliente A abrir o formulário com a versão antiga, e movimenta -1 un (15 -> 14 un)
-   await waitForFile(join(syncDir, 'client-a-dialog-open.flag'));
+   // Entrega B (item 2): deixa o estoque aberto (15 un) com busca, filtro e foco ANTES da movimentação do Cliente A
    await page.getByRole('button', { name: /^Estoque/ }).click();
-   await page.getByRole('searchbox', { name: 'Buscar produto' }).fill(step1.sku);
+   const searchBox = page.getByRole('searchbox', { name: 'Buscar produto' });
+   await searchBox.fill(step1.sku);
+   await page.getByRole('button', { name: /^Suficiente/ }).click();
+   await expect(row).toContainText('15 un');
+   await searchBox.focus();
+   writeFileSync(join(syncDir, 'client-b-watching.json'), JSON.stringify({ readyAt: Date.now() }));
+
+   // Sem F5 nem clique: aguarda o novo saldo (21 un) aparecer automaticamente na segunda tela
+   await expect(row).toContainText('21 un', { timeout: 25_000 });
+   const seenAt = Date.now();
+   await waitForFile(join(syncDir, 'client-a-live-confirmed.json'), 10_000, 25);
+   const { confirmedAt } = JSON.parse(readFileSync(join(syncDir, 'client-a-live-confirmed.json'), 'utf8')) as { confirmedAt: number };
+   const elapsedMs = Math.max(0, seenAt - confirmedAt);
+   expect(elapsedMs, `saldo atualizado levou ${elapsedMs} ms (meta <= 5000 ms)`).toBeLessThanOrEqual(5_000);
+   await expect(searchBox).toHaveValue(step1.sku);
+   await expect(page.getByRole('button', { name: /^Suficiente/ })).toHaveAttribute('aria-pressed', 'true');
+   expect(await page.evaluate(() => document.activeElement?.getAttribute('type'))).toBe('search');
+   expect(await hasOverflow()).toBe(false);
+   writeFileSync(join(syncDir, 'live-sync-metric.json'), JSON.stringify({ elapsedMs, before: 15, after: 21, targetMs: 5000 }));
+   console.log(`  ✓ Atualização automática sem F5 no cliente B (móvel 390px): 15 un → 21 un em ${elapsedMs} ms (meta <= 5000 ms; busca, filtro e foco preservados)`);
+   await shot(page, 'intranet-02b-client-b-live-updated');
+
+   // Queda de conexão na consulta leve preserva a tabela; ao reconectar consulta novamente e volta a sincronizar
+   await page.route('**/units/*/freshness', route => route.abort('failed'));
+   await expect(page.locator('.sync-banner')).toContainText('Sem conexão com o servidor.', { timeout: 6_000 });
+   await expect(row).toContainText('21 un');
+   await expect(searchBox).toHaveValue(step1.sku);
+   expect(await hasOverflow()).toBe(false);
+   await page.unroute('**/units/*/freshness');
+   await page.evaluate(() => window.dispatchEvent(new Event('online')));
+   await expect(page.locator('.sync-banner')).toHaveCount(0, { timeout: 5_000 });
+   await expect(page.locator('.workspace')).toHaveAttribute('data-sync-status', 'synced');
+   writeFileSync(join(syncDir, 'client-b-live-verified.flag'), 'done');
+
+   // Aguarda Cliente A abrir o formulário com a versão antiga (21 un), e movimenta -1 un (21 -> 20 un)
+   await waitForFile(join(syncDir, 'client-a-dialog-open.flag'));
    await row.getByRole('button', { name: `Registrar saída de ${step1.name}` }).click();
    const move = page.getByRole('dialog', { name: 'Registrar movimentação' });
    expect(await hasOverflow()).toBe(false);
    await move.getByLabel(/^Quantidade/).fill('1');
    await move.getByRole('button', { name: 'Consumo interno' }).click();
    await move.getByRole('button', { name: 'Registrar saída', exact: true }).click();
-   await expect(page.getByRole('status').filter({ hasText: 'Saída confirmada pelo servidor' })).toContainText('Saldo 15 → 14 un.');
+   await expect(page.getByRole('status').filter({ hasText: 'Saída confirmada pelo servidor' })).toContainText('Saldo 21 → 20 un.');
    writeFileSync(join(syncDir, 'client-b-moved.flag'), 'done');
 
    await page.getByRole('button', { name: 'Sair', exact: true }).click();
