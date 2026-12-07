@@ -1,0 +1,12 @@
+# Backup a cada 4 horas (ajuste OnCalendar conforme o RPO acordado com a loja).
+# Persistent=true executa uma cópia pendente caso o servidor tenha ficado desligado no horário.
+[Unit]
+Description=Vapt-Vupt intranet: agenda do backup cifrado
+
+[Timer]
+OnCalendar=00/4:15:00
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

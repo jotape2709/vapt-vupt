@@ -1,0 +1,15 @@
+# Copie para /etc/systemd/system/ e ajuste WorkingDirectory e User (membro do grupo docker).
+# Sem dependência de network-online.target: o backup local cifrado roda mesmo sem internet e deixa
+# o envio externo pendente na fila durável até a conexão voltar.
+[Unit]
+Description=Vapt-Vupt intranet: backup cifrado local e enfileiramento externo
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=vapt
+WorkingDirectory=/opt/vapt-vupt/deploy/intranet
+ExecStart=/opt/vapt-vupt/deploy/intranet/ops/backup.sh
+Nice=10
+IOSchedulingClass=idle
